@@ -258,7 +258,7 @@ private struct StandardHomeView: View {
         guard likedCoverAuthentication == likedCoverContext.authentication else { return [] }
         var seen = Set<URL>()
         return likedCoverTracks.filter { account.likedTrackIDs.contains($0.id) }.compactMap {
-            $0.album.picUrl?.resizedImageURL(256)
+            $0.album.picUrl?.resizedImageURL(96)
         }.filter { seen.insert($0).inserted }
     }
 
@@ -278,30 +278,34 @@ private struct StandardHomeView: View {
         likedCoverTracks = response.songs.shuffled()
     }
     var body: some View {
-        ScenePreservingScrollView {
-            homeBody
-        }
-        .loadingCrossfade(model.loadingModules)
-        .background(Theme.LikedMusic.background(colorScheme))
-        .appRootNavigationTitle(String(localized: "推荐"))
-        .task(id: likedCoverContext) {
-            await loadLikedCovers(context: likedCoverContext)
-        }
-        .task(id: suggestionReadiness) {
-            // The liked library arrives after the profile when switching platforms.
-            await refreshRecommendations()
-        }
-        .panelRefresh(key: "home") { force in
-            async let home: Void = model.load(loggedIn: account.isLoggedIn, force: force)
-            async let shelves: Void = discovery.load(loggedIn: account.isLoggedIn, force: force)
-            async let covers: Void = loadLikedCovers(context: likedCoverContext, force: force)
-            await refreshRecommendations(force: force)
-            await home
-            await shelves
-            await covers
-        }
-        .safeAreaInset(edge: .top) {
-            PanelRefreshFailure(message: model.refreshError) { Task { await model.reload(loggedIn: account.isLoggedIn) } }
+        GeometryReader { geometry in
+            ScenePreservingScrollView {
+                homeBody
+            }
+            .loadingCrossfade(model.loadingModules)
+            .background(Theme.LikedMusic.background(colorScheme))
+            .appRootNavigationTitle(String(localized: "推荐"))
+            .task(id: likedCoverContext) {
+                await loadLikedCovers(context: likedCoverContext)
+            }
+            .task(id: suggestionReadiness) {
+                // The liked library arrives after the profile when switching platforms.
+                await refreshRecommendations()
+            }
+            .panelRefresh(key: "home") { force in
+                async let home: Void = model.load(loggedIn: account.isLoggedIn, force: force)
+                async let shelves: Void = discovery.load(loggedIn: account.isLoggedIn, force: force)
+                async let covers: Void = loadLikedCovers(context: likedCoverContext, force: force)
+                await refreshRecommendations(force: force)
+                await home
+                await shelves
+                await covers
+            }
+            .safeAreaInset(edge: .top) {
+                PanelRefreshFailure(message: model.refreshError) { Task { await model.reload(loggedIn: account.isLoggedIn) } }
+            }
+            .onAppear { viewportWidth = geometry.size.width }
+            .onChange(of: geometry.size.width) { _, newWidth in viewportWidth = newWidth }
         }
     }
 
@@ -335,21 +339,21 @@ private struct StandardHomeView: View {
                         HStack(spacing: Theme.Spacing.component) {
                             ForEach(0..<6, id: \.self) { _ in
                                 SkeletonView(cornerRadius: 22)
-                                    .frame(width: FeatureCard.width, height: FeatureCard.height)
+                                    .frame(width: featureCardSize, height: featureCardSize)
                             }
                         }
                     }
                 }
                 .padding(.horizontal, phoneLayout.contentInset)
             }
-            .frame(height: FeatureCard.height * 2 + 16)
+            .frame(height: featureCardSize * 2 + 16)
             .pageHeaderTopPadding(8)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("正在加载推荐卡片")
             .accessibilityIdentifier("homeFeatureSkeleton")
     }
 
-    private func shelfSkeleton(_ title: LocalizedStringKey, circularCover: Bool = false) -> some View {
+    private func shelfSkeleton(_ title: LocalizedStringKey, circularCover: Bool = false, width: CGFloat = HomeLayout.coverSize) -> some View {
         VStack(alignment: .leading, spacing: HomeLayout.headerSpacing) {
             SectionHeader(title: title)
                 .frame(minHeight: HomeLayout.headerHeight)
@@ -361,9 +365,9 @@ private struct StandardHomeView: View {
                             SkeletonView(cornerRadius: circularCover ? 1000 : HomeLayout.coverCornerRadius)
                                 .aspectRatio(1, contentMode: .fit)
                             SkeletonView(cornerRadius: 4).frame(height: 14)
-                            SkeletonView(cornerRadius: 4).frame(width: 100, height: 11)
+                            SkeletonView(cornerRadius: 4).frame(width: min(width, 100), height: 11)
                         }
-                        .frame(width: HomeLayout.coverSize)
+                        .frame(width: circularCover ? 128 : width)
                     }
                 }
                 .padding(.horizontal, phoneLayout.contentInset)
@@ -391,14 +395,14 @@ private struct StandardHomeView: View {
 
             if account.provider.supports(.personalizedSuggestions) { HomeSongRecommendationLists(model: suggestions) }
 
-            HomeDiscoverySections(model: discovery, songRows: true)
+            HomeDiscoverySections(model: discovery, songRows: true, cardWidth: coverCardSize)
 
             HomeToplistsSection(model: model, contentInset: phoneLayout.contentInset)
 
-            HomeDiscoverySections(model: discovery, songRows: false)
+            HomeDiscoverySections(model: discovery, songRows: false, cardWidth: coverCardSize)
 
             if model.loadingModules.contains(.albums), account.provider.supports(.newAlbums) {
-                shelfSkeleton("新碟上架")
+                shelfSkeleton("新碟上架", width: coverCardSize)
             } else if !model.newAlbums.isEmpty {
                 VStack(alignment: .leading, spacing: HomeLayout.headerSpacing) {
                     SectionHeader(title: "新碟上架", action: { openDestination(.newAlbums) })
@@ -408,8 +412,8 @@ private struct StandardHomeView: View {
                                    loading: albumPages.loading { limit, offset in
                                        let items = try await NeteaseAPI.newAlbums(limit: limit, offset: offset)
                                        return .init(items: items, hasMore: items.count == limit)
-                                   }, cardWidth: HomeLayout.coverSize) { album in
-                        albumCard(album, size: HomeLayout.coverSize)
+                                   }, cardWidth: coverCardSize) { album in
+                        albumCard(album, size: coverCardSize)
                     }
                 }
             }
@@ -501,6 +505,18 @@ private struct StandardHomeView: View {
         .accessibilityIdentifier("homeDailySongRows")
     }
 
+    @State private var viewportWidth: CGFloat = 0
+
+    /// Compact card width: 178 off phone; on phone fit 4 across with a ~20pt peek of the 5th.
+    private var featureCardSize: CGFloat {
+        guard phoneLayout.isEnabled else { return 178 }
+        guard viewportWidth > 0 else { return 76 }
+        return min(76, (viewportWidth - Theme.Layout.contentInset - 4 * Theme.Spacing.component - 20) / 4)
+    }
+
+    private var coverCardSize: CGFloat {
+        phoneLayout.isEnabled ? featureCardSize : HomeLayout.coverSize
+    }
     // MARK: - Feature cards
 
     private var featureCards: some View {
@@ -516,13 +532,26 @@ private struct StandardHomeView: View {
                 HStack(spacing: Theme.Spacing.component) {
                     if account.isLoggedIn {
                         NavigationLink(value: Destination.daily) {
-                            FeatureCard(
-                                title: account.provider == .qq ? "每日 30 首" : "每日推荐",
-                                subtitle: "根据你的口味每天更新",
-                                icon: "calendar",
-                                coverURL: model.dailyFirstCover?.resizedImageURL(384),
-                                showsDate: true
-                            )
+                            if phoneLayout.isEnabled {
+                                FeatureCard(
+                                    title: account.provider == .qq ? "每日 30 首" : "每日推荐",
+                                    subtitle: phoneLayout.isEnabled ? "每天更新" : "根据你的口味每天更新",
+                                    icon: "calendar",
+                                    coverURL: model.dailyFirstCover?.resizedImageURL(384),
+                                    showsDate: true,
+                                    size: featureCardSize, compact: phoneLayout.isEnabled
+                                )
+                                .dynamicTypeSize(.xSmall ... .large)
+                            } else {
+                                FeatureCard(
+                                    title: account.provider == .qq ? "每日 30 首" : "每日推荐",
+                                    subtitle: phoneLayout.isEnabled ? "每天更新" : "根据你的口味每天更新",
+                                    icon: "calendar",
+                                    coverURL: model.dailyFirstCover?.resizedImageURL(384),
+                                    showsDate: true,
+                                    size: featureCardSize, compact: phoneLayout.isEnabled
+                                )
+                            }
                         }
                         .buttonStyle(.interactiveCard)
                         .accessibilityIdentifier("homeFeatureCard-daily")
@@ -531,8 +560,16 @@ private struct StandardHomeView: View {
                             Button {
                                 player.startFM()
                             } label: {
-                                FeatureCard(title: "私人漫游", subtitle: "随机探索", icon: "wave.3.right",
-                                            collageURLs: Array(coverURLs.prefix(12)), showsCollage: true)
+                                if phoneLayout.isEnabled {
+                                    FeatureCard(title: "私人漫游", subtitle: "随机探索", icon: "wave.3.right",
+                                                collageURLs: Array(coverURLs.prefix(12)), showsCollage: true,
+                                                size: featureCardSize, compact: phoneLayout.isEnabled)
+                                        .dynamicTypeSize(.xSmall ... .large)
+                                } else {
+                                    FeatureCard(title: "私人漫游", subtitle: "随机探索", icon: "wave.3.right",
+                                                collageURLs: Array(coverURLs.prefix(12)), showsCollage: true,
+                                                size: featureCardSize, compact: phoneLayout.isEnabled)
+                                }
                             }
                             .buttonStyle(.interactiveCard)
                         }
@@ -540,10 +577,20 @@ private struct StandardHomeView: View {
                             Button {
                                 startHeartbeatMode()
                             } label: {
-                                FeatureCard(title: "心动模式", subtitle: "只听喜欢的", icon: "heart.fill",
-                                            collageURLs: Array((coverURLs.count > 12
-                                                ? Array(coverURLs.dropFirst(12)) : Array(coverURLs.reversed())).prefix(12)),
-                                            showsCollage: true)
+                                if phoneLayout.isEnabled {
+                                    FeatureCard(title: "心动模式", subtitle: phoneLayout.isEnabled ? "只听喜欢" : "只听喜欢的", icon: "heart.fill",
+                                                collageURLs: Array((coverURLs.count > 12
+                                                    ? Array(coverURLs.dropFirst(12)) : Array(coverURLs.reversed())).prefix(12)),
+                                                showsCollage: true,
+                                                size: featureCardSize, compact: phoneLayout.isEnabled)
+                                        .dynamicTypeSize(.xSmall ... .large)
+                                } else {
+                                    FeatureCard(title: "心动模式", subtitle: phoneLayout.isEnabled ? "只听喜欢" : "只听喜欢的", icon: "heart.fill",
+                                                collageURLs: Array((coverURLs.count > 12
+                                                    ? Array(coverURLs.dropFirst(12)) : Array(coverURLs.reversed())).prefix(12)),
+                                                showsCollage: true,
+                                                size: featureCardSize, compact: phoneLayout.isEnabled)
+                                }
                             }
                             .buttonStyle(.interactiveCard)
                         }
@@ -552,7 +599,7 @@ private struct StandardHomeView: View {
                         radarFeatureCard(radar)
                     }
                 }
-                .frame(height: FeatureCard.height)
+                .frame(height: featureCardSize)
 
                 if showsSecondRow {
                     HStack(spacing: Theme.Spacing.component) {
@@ -560,13 +607,13 @@ private struct StandardHomeView: View {
                             radarFeatureCard(radar)
                         }
                     }
-                    .frame(height: FeatureCard.height)
+                    .frame(height: featureCardSize)
                 }
             }
         } placeholder: {
             EmptyView()
         }
-        .frame(height: showsSecondRow ? FeatureCard.height * 2 + 16 : FeatureCard.height)
+        .frame(height: showsSecondRow ? featureCardSize * 2 + 16 : featureCardSize)
         .compatScrollClipDisabled()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("homeFeatureCards")
@@ -574,13 +621,26 @@ private struct StandardHomeView: View {
 
     private func radarFeatureCard(_ radar: HomeViewModel.RadarPlaylist) -> some View {
         NavigationLink(value: Destination.radarPlaylist(radar.id)) {
-            FeatureCard(
-                title: LocalizedStringKey(radar.title),
-                subtitle: LocalizedStringKey(radar.subtitle ?? "为你推荐的专属雷达"),
-                icon: "dot.radiowaves.left.and.right",
-                coverURL: radar.coverURL?.resizedImageURL(384),
-                showsIcon: false
-            )
+            if phoneLayout.isEnabled {
+                FeatureCard(
+                    title: LocalizedStringKey(radar.title),
+                    subtitle: LocalizedStringKey(radar.subtitle ?? (phoneLayout.isEnabled ? "专属雷达" : "为你推荐的专属雷达")),
+                    icon: "dot.radiowaves.left.and.right",
+                    coverURL: radar.coverURL?.resizedImageURL(384),
+                    showsIcon: false,
+                    size: featureCardSize, compact: phoneLayout.isEnabled
+                )
+                .dynamicTypeSize(.xSmall ... .large)
+            } else {
+                FeatureCard(
+                    title: LocalizedStringKey(radar.title),
+                    subtitle: LocalizedStringKey(radar.subtitle ?? (phoneLayout.isEnabled ? "专属雷达" : "为你推荐的专属雷达")),
+                    icon: "dot.radiowaves.left.and.right",
+                    coverURL: radar.coverURL?.resizedImageURL(384),
+                    showsIcon: false,
+                    size: featureCardSize, compact: phoneLayout.isEnabled
+                )
+            }
         }
         .buttonStyle(.interactiveCard)
     }
@@ -666,6 +726,7 @@ struct FeatureCard: View {
     static let width: CGFloat = Theme.Layout.cardSize
     // Loaded cards, skeletons and both shelf rows share the same square size.
     static let height: CGFloat = width
+    static let compactWidth: CGFloat = 76
 
     @Environment(\.colorScheme) private var colorScheme
     let title: LocalizedStringKey
@@ -676,6 +737,8 @@ struct FeatureCard: View {
     var showsCollage = false
     var showsDate = false
     var showsIcon = true
+    var size: CGFloat = 178
+    var compact: Bool = false
 
     private var usesLightForeground: Bool { showsDate || coverURL != nil || showsCollage }
 
@@ -687,7 +750,7 @@ struct FeatureCard: View {
                                startPoint: .top, endPoint: .bottom)
             } else if let coverURL {
                 CachedAsyncImage(url: coverURL)
-                    .frame(width: Self.width, height: Self.height)
+                    .frame(width: size, height: size)
                     .clipped()
                 LinearGradient(colors: [.black.opacity(0.20), .black.opacity(0.72)],
                                startPoint: .top, endPoint: .bottom)
@@ -700,29 +763,30 @@ struct FeatureCard: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
                 if showsDate {
                     Text(Date.now, format: .dateTime.month(.twoDigits).day(.twoDigits))
-                        .font(Theme.Typography.secondary.weight(.medium))
+                        .font((compact ? Theme.Typography.caption : Theme.Typography.secondary).weight(.medium))
                         .foregroundStyle(.white.opacity(0.85))
                 } else if showsIcon {
                     Image(systemName: icon)
-                        .font(.system(size: showsCollage ? 15 : 21, weight: .semibold))
+                        .accessibilityHidden(true)
+                        .font(.system(size: compact ? 11 : (showsCollage ? 15 : 21), weight: .semibold))
                         .foregroundStyle(usesLightForeground ? Color.white : Theme.LikedMusic.accent(colorScheme))
-                        .frame(width: showsCollage ? 28 : 46, height: showsCollage ? 28 : 46)
+                        .frame(width: compact ? 24 : (showsCollage ? 28 : 46), height: compact ? 24 : (showsCollage ? 28 : 46))
                         .background(usesLightForeground ? Color.white.opacity(0.20) : Theme.LikedMusic.accent(colorScheme).opacity(0.12), in: Circle())
                 }
-                Spacer(minLength: 12)
+                Spacer(minLength: compact ? 4 : 12)
                 Text(title)
-                    .font(Theme.Typography.sectionTitle.weight(.bold))
+                    .font(compact ? .system(size: 12, weight: .bold) : Theme.Typography.sectionTitle.weight(.bold))
                     .foregroundStyle(usesLightForeground ? Color.white : Color.primary)
                     .lineLimit(1)
                     .multilineTextAlignment(.leading)
                 Text(subtitle)
-                    .font(Theme.Typography.body)
+                    .font(compact ? Theme.Typography.caption : Theme.Typography.body)
                     .foregroundStyle(usesLightForeground ? Color.white.opacity(0.85) : Color.secondary)
                     .lineLimit(1)
             }
-            .padding(Theme.Spacing.phonePage)
+            .padding(compact ? 8 : Theme.Spacing.phonePage)
         }
-        .frame(width: Self.width, height: Self.height)
+        .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: HomeLayout.coverCornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: HomeLayout.coverCornerRadius, style: .continuous)
@@ -740,25 +804,25 @@ struct FeatureCard: View {
             LinearGradient(colors: [Color(red: 0.32, green: 0.25, blue: 0.29), Color(white: 0.16)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if !collageURLs.isEmpty {
-                let gap: CGFloat = 3
-                let tile = (Self.width - gap * 2) / 3
+                let gap: CGFloat = size * 3 / 178
+                let tile = (size - gap * 2) / 3
                 HStack(alignment: .top, spacing: gap) {
                     ForEach(0..<3, id: \.self) { column in
                         VStack(spacing: gap) {
                             ForEach(0..<4, id: \.self) { row in
                                 CachedAsyncImage(url: collageURLs[(column * 4 + row) % collageURLs.count])
                                     .frame(width: tile, height: tile)
-                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: size * 4 / 178, style: .continuous))
                             }
                         }
                         .offset(y: column == 1 ? -tile * 0.55 : -tile * 0.15)
                     }
                 }
-                .frame(width: Self.width, height: Self.height, alignment: .top)
+                .frame(width: size, height: size, alignment: .top)
                 .clipped()
             }
         }
-        .frame(width: Self.width, height: Self.height)
+        .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }
@@ -771,6 +835,7 @@ struct CoverCardBody: View {
     var subtitle: String?
     var playCount: Int = 0
     var size: CGFloat = Theme.Layout.cardSize
+    private var isCompact: Bool { size < 100 }
     var cornerRadius: CGFloat = Theme.Radius.cover
     var reservesTitleSpace = false
     var onPlay: (() -> Void)?
@@ -787,7 +852,7 @@ struct CoverCardBody: View {
                         .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
                 )
                 .overlay(alignment: .topTrailing) {
-                    if playCount > 0 {
+                    if playCount > 0 && !isCompact {
                         PlayCountBadge(count: playCount)
                             .padding(Theme.Spacing.small)
                     }
@@ -803,7 +868,7 @@ struct CoverCardBody: View {
                 }
 
             Text(title)
-                .font(Theme.Typography.body.weight(.medium))
+                .font((isCompact ? Theme.Typography.caption : Theme.Typography.body).weight(.medium))
                 .lineLimit(2, reservesSpace: reservesTitleSpace)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
