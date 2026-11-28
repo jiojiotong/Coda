@@ -38,12 +38,16 @@ struct NowPlayingPortraitArtwork: View {
         .scaleEffect(bounceScale)
         .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: shadowOffset)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isPlaying)
-        .task(id: (isArtworkPage, trackID)) { await animateBounce() }
+        .task(id: ArtworkBounceID(isArtworkPage: isArtworkPage, trackID: trackID)) { await animateBounce() }
         .onChange(of: reduceMotion) { reduced in
             if reduced { resetBounce() }
         }
     }
 
+    private struct ArtworkBounceID: Equatable {
+        let isArtworkPage: Bool
+        let trackID: Int?
+    }
     private var shouldBounce: Bool { isArtworkPage && isPlaying && !reduceMotion }
     private var shadowOpacity: Double { fullBleed ? 0 : (isArtworkPage ? (isPlaying ? 0.34 : 0.18) : 0) }
     private var shadowRadius: CGFloat { fullBleed ? 0 : (isArtworkPage ? (isPlaying ? 26 : 14) : 0) }
