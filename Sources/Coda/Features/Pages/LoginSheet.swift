@@ -196,7 +196,7 @@ struct NeteaseLoginSheet: View {
             .foregroundStyle(.secondary)
 
             #if os(iOS)
-            if phase == .waiting || phase == .scanned {
+            if showSingleDeviceHint {
                 Text("只有一台设备？截图二维码，到网易云音乐 App 的扫一扫里选择相册识别，然后回到这里即可")
                     .font(Theme.Typography.caption)
                     .foregroundStyle(.tertiary)
@@ -210,6 +210,13 @@ struct NeteaseLoginSheet: View {
     private var overlayVisible: Bool {
         switch phase {
         case .expired, .scanned: return true
+        default: return false
+        }
+    }
+
+    private var showSingleDeviceHint: Bool {
+        switch phase {
+        case .waiting, .scanned: return true
         default: return false
         }
     }
