@@ -33,7 +33,7 @@ struct NeteaseLoginSheet: View {
     @AppStorage("login.phone") private var savedPhone = ""
     @State private var captcha = ""
     @FocusState private var focusedField: Field?
-    private enum Field { case phone, case captcha }
+    private enum Field { case phone, captcha }
     @State private var phoneMessage: String?
     @State private var phoneMessageIsError = false
     @State private var isSendingSMS = false
