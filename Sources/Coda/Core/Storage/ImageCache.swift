@@ -100,7 +100,12 @@ actor ImageCache {
             let stale = resident?.image ?? exact ?? offline ?? preview
             var request = URLRequest(url: sourceURL)
             if stale != nil { request.cachePolicy = .reloadIgnoringLocalCacheData }
-            guard let (data, response) = try? await session.data(for: request),
+            var result = try? await session.data(for: request)
+            if result == nil {
+                try? await Task.sleep(for: .seconds(1))
+                result = try? await session.data(for: request)
+            }
+            guard let (data, response) = result,
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
                   let image = Self.decode(data, for: url) else { return stale }
             if generation == requestGeneration {
