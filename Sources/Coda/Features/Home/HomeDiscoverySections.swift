@@ -4,6 +4,9 @@ struct HomeDiscoverySections: View {
     @ObservedObject var model: HomeDiscoveryModel
     /// Song-row slots sit above the toplists; playlist and radio shelves stay below.
     let songRows: Bool
+    var cardWidth: CGFloat = HomeLayout.coverSize
+
+    // HomeView 在手机上传紧凑卡宽（按屏宽算，上限 76pt），一行 4 列；其它 178pt
     @EnvironmentObject private var account: AccountStore
     @Environment(\.openDestination) private var openDestination
 
@@ -77,9 +80,9 @@ struct HomeDiscoverySections: View {
                             horizontalRowLimit: 3, horizontalInset: Theme.Layout.trackListInset, fixedColumnWidth: Theme.Layout.homeSongColumnWidth,
                             showsHorizontalPanel: false, showsRowSeparators: false)
         case .playlists(let playlists):
-            HomeCoverShelf(items: playlists, cardWidth: HomeLayout.coverSize) { playlist in
+            HomeCoverShelf(items: playlists, cardWidth: cardWidth) { playlist in
                 playlistCard(playlist, subtitle: slot == .radios ? playlist.copywriter ?? playlist.creator?.nickname : nil,
-                             size: HomeLayout.coverSize)
+                             size: cardWidth)
             }
         }
     }
