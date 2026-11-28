@@ -640,10 +640,10 @@ struct NowPlayingView: View {
                         onOpenDestination: openTrackDestination,
                         largeMetadata: true,
                         usesPortraitHeaderSizing: true,
-                        movesMoreToDeviceRow: true,
-                        showsMoreBesideFavorite: true,
                         usesArtworkPageSizing: true,
                         artistCapsule: true,
+                        movesMoreToDeviceRow: true,
+                        showsMoreBesideFavorite: true,
                         metadataWidth: max(0, controlsWidth - portraitMetadataActionsWidth),
                         onAddToPlaylist: togglePlaylistPanel
                     )
@@ -752,7 +752,8 @@ struct NowPlayingView: View {
                 openTrackDestination(.album(album.id))
             } label: {
                 Color.clear
-                    .frame(width: fullWidth, maxHeight: .infinity)
+                    .frame(width: fullWidth)
+                    .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -760,7 +761,7 @@ struct NowPlayingView: View {
             .accessibilityLabel("打开专辑：\(album.name)")
             .accessibilityIdentifier("portraitLargeArtwork")
         } else {
-            Color.clear.frame(width: fullWidth, maxHeight: .infinity)
+            Color.clear.frame(width: fullWidth).frame(maxHeight: .infinity)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -1495,8 +1496,8 @@ private struct ActiveKaraokeLyricText: View {
         // playback tick or re-lays out LazyVStack during a karaoke wipe.
         KaraokeLyricLine(
             line: line, words: words, size: size, weight: weight,
-            playing: lyricsPresented && player.isPlaying && windowVisibility.isVisible && allowsAnimation,
-        alignment: alignment
+            alignment: alignment,
+            playing: lyricsPresented && player.isPlaying && windowVisibility.isVisible && allowsAnimation
     )
         .padding(-8) // Native drawing reserves room for glow and lifted ascenders.
         .id(cursor.seekRevision)
