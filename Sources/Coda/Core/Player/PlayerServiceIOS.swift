@@ -320,6 +320,7 @@ final class PlayerService: ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.kugouReporter.finish(position: self.engine.currentPlaybackTime ?? self.progress, completed: false)
+                PlaybackStateStorage.flush()
             }
         }
         NotificationCenter.default.addObserver(
