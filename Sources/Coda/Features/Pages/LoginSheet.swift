@@ -89,7 +89,9 @@ struct NeteaseLoginSheet: View {
                 Button("完成") { focusedField = nil }
             }
         }
+        #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
+        #endif
         .overlay(alignment: .top) {
             if let toast = toasts.current { ToastView(toast: toast).padding(.top, Theme.Spacing.small) }
         }
@@ -312,7 +314,9 @@ struct NeteaseLoginSheet: View {
                 .foregroundStyle(.secondary)
 
             TextField("手机号", text: $phone)
+                #if os(iOS)
                 .keyboardType(.numberPad)
+                #endif
                 .textContentType(.telephoneNumber)
                 .textFieldStyle(.roundedBorder)
                 .disabled(isPhoneLoggingIn)
@@ -320,7 +324,9 @@ struct NeteaseLoginSheet: View {
 
             HStack(spacing: Theme.Spacing.small) {
                 TextField("短信验证码", text: $captcha)
+                    #if os(iOS)
                     .keyboardType(.numberPad)
+                    #endif
                     .textContentType(.oneTimeCode)
                     .textFieldStyle(.roundedBorder)
                     .disabled(isPhoneLoggingIn)
