@@ -305,7 +305,7 @@ private struct StandardHomeView: View {
                 PanelRefreshFailure(message: model.refreshError) { Task { await model.reload(loggedIn: account.isLoggedIn) } }
             }
             .onAppear { viewportWidth = geometry.size.width }
-            .onChange(of: geometry.size.width) { _, newWidth in viewportWidth = newWidth }
+            .onChange(of: geometry.size.width) { newWidth in viewportWidth = newWidth }
         }
     }
 
