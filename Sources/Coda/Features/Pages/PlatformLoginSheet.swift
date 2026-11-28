@@ -16,7 +16,6 @@ struct PlatformLoginSheet: View {
     @StateObject private var qqAuth = QQMusicAuth(persistsSession: false)
     @State private var pending: PendingQR?
     @State private var isWaiting = false
-    @State private var resumeOnNextRun = false
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     @State private var backgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -33,7 +32,12 @@ struct PlatformLoginSheet: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
                 .disabled(isSaving)
-                .onChange(of: qqChannel) { _ in refresh = UUID() }
+                .onChange(of: qqChannel) { _ in
+                    // Switching channel mints a fresh code; returning from the
+                    // official app must not (see login()).
+                    pending = nil
+                    refresh = UUID()
+                }
             }
             Text(provider == .qishui ? "请使用已登录的汽水音乐 App 扫码并确认登录" : provider == .bodian ? "请使用波点音乐 App 扫码并确认登录" : provider == .qq ? "请使用\(qqChannel.name)扫描二维码并确认登录" : "请使用酷狗音乐扫描二维码并确认登录")
                 .font(Theme.Typography.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -46,10 +50,22 @@ struct PlatformLoginSheet: View {
                     .padding(.horizontal, Theme.Layout.contentInset)
             }
             #endif
-            Button("刷新二维码") { refresh = UUID() }
+            Button("刷新二维码") {
+                // An explicit refresh is the only path that discards the
+                // pending code; a task restart must reuse it (see login()).
+                pending = nil
+                refresh = UUID()
+            }
                 .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
                 .disabled(isSaving)
-            Button("取消") { dismiss() }
+            Button("取消") {
+                // The QR flow is cancelled only by an explicit tap here, never
+                // by the sheet disappearing while the user is in the official
+                // app to scan (see onDisappear).
+                if provider == .qishui { qishuiAuth.cancelLogin() }
+                if provider == .bodian, case .bodian(let key) = pending { BodianMusicAPI.shared.cancelLogin(key) }
+                dismiss()
+            }
                 .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(.secondary)
                 .padding(.bottom, Theme.Spacing.section).disabled(isSaving)
         }
@@ -57,8 +73,11 @@ struct PlatformLoginSheet: View {
         .interactiveDismissDisabled(isSaving)
         .task(id: refresh) { await login() }
         .onDisappear {
-            if provider == .qishui { qishuiAuth.cancelLogin() }
-            if provider == .bodian, case .bodian(let key) = pending { BodianMusicAPI.shared.cancelLogin(key) }
+            // Do NOT cancel the QR flow here: this also fires when the sheet
+            // disappears while the user is in the official app to scan, and
+            // cancelling then orphans the confirmation they just gave (the
+            // next task restart would mint a fresh code and wait on it
+            // forever). Cancellation happens only on the 取消 button.
             #if os(iOS)
             endBackgroundTask()
             #endif
@@ -82,6 +101,9 @@ struct PlatformLoginSheet: View {
         case kugou(String)
         case bodian(String)
         case qqMusic(QQMusicAdditionalLogin.MusicAppQR)
+        /// Qishui poll token plus the scan URL the QR image was drawn from,
+        /// so a resumed poll can re-show the same code.
+        case qishui(String, String)
     }
 
     private enum PollResult {
@@ -94,13 +116,6 @@ struct PlatformLoginSheet: View {
     private static let maxTransientFailures = 15
 
     private func login() async {
-        let resume = resumeOnNextRun && pending != nil
-        resumeOnNextRun = false
-        if !resume {
-            pending = nil
-            image = nil
-            status = "正在获取二维码…"
-        }
         isWaiting = true
         defer { isWaiting = false }
         do {
@@ -116,10 +131,22 @@ struct PlatformLoginSheet: View {
                 await finish(credentials: result.credentials, nickname: result.nickname)
                 return
             }
+            // Reuse the pending code whenever one exists: the login task can
+            // restart while the user is in the official app (scene or view
+            // lifecycle), and minting a fresh code then would orphan the scan
+            // the user just confirmed — the new code would wait forever while
+            // the server holds the confirmation for the old one. Only an
+            // explicit 刷新二维码 / channel switch clears pending (see body).
             let qr: PendingQR
-            if resume, let pending {
+            if let pending {
                 qr = pending
             } else {
+                // Hide the previous code while fetching: showing a stale QR
+                // here would let the user scan a code this task is about to
+                // replace (the old login() reset did this; the reuse change
+                // must not drop it for the mint-new path).
+                image = nil
+                status = "正在获取二维码…"
                 qr = try await makeQR()
                 try Task.checkCancellation()
                 pending = qr
@@ -212,6 +239,10 @@ struct PlatformLoginSheet: View {
             }
         case .qqMusic:
             return .error("QQ 音乐 App 二维码不支持轮询")
+        case .qishui:
+            // Qishui has its own poll loop (loginQishui); this is only here
+            // for exhaustiveness.
+            return .error("汽水音乐二维码不支持轮询")
         }
     }
 
@@ -258,10 +289,11 @@ struct PlatformLoginSheet: View {
     }
 
     /// Picks up the pending QR when coming back from the official app.
+    /// The login task restarts with the same code (see login()), so a scan
+    /// confirmed while the app was backgrounded is never orphaned.
     private func resumeIfNeeded() {
-        guard !isWaiting, let pending, !isSaving else { return }
-        if case .qqMusic(let app) = pending, app.isExpired { return }
-        resumeOnNextRun = true
+        guard !isWaiting, pending != nil, !isSaving else { return }
+        if case .qqMusic(let app) = pending, app.isExpired { pending = nil }
         refresh = UUID()
     }
 
@@ -303,22 +335,59 @@ struct PlatformLoginSheet: View {
     #endif
 
     private func loginQishui() async throws {
-        let qr = try await qishuiAuth.qrCode()
-        try Task.checkCancellation()
-        guard let decoded = Self.qrImage(qr.scanURL.absoluteString) else { throw QishuiError.invalidResponse }
-        image = decoded
-        status = "等待使用汽水音乐扫码"
+        // Resume the pending code when one is still valid: qrCode() wipes
+        // the old flow (cancelLogin) and mints a fresh code, which would
+        // orphan a scan the user just confirmed in the Qishui app.
+        let token: String
+        if case .qishui(let savedToken, let scanURL) = pending, !qishuiAuth.isQRCodeExpired(token: savedToken) {
+            token = savedToken
+            if let decoded = Self.qrImage(scanURL) { image = decoded }
+            status = "等待使用汽水音乐扫码"
+        } else {
+            // Same stale-code guard as login(): hide the previous QR while
+            // minting the new one.
+            image = nil
+            status = "正在获取二维码…"
+            let qr = try await qishuiAuth.qrCode()
+            try Task.checkCancellation()
+            guard let decoded = Self.qrImage(qr.scanURL.absoluteString) else { throw QishuiError.invalidResponse }
+            image = decoded
+            status = "等待使用汽水音乐扫码"
+            token = qr.token
+            // Kept in pending so the background task starts for Qishui too
+            // and a task restart resumes this code instead of a fresh one.
+            pending = .qishui(token, qr.scanURL.absoluteString)
+        }
+        // Same transient tolerance as poll(): a network blip while the app
+        // is backgrounded must not end the login with an error.
+        var failures = 0
         while !Task.isCancelled {
             try await Task.sleep(for: .seconds(3))
-            if qishuiAuth.isQRCodeExpired(token: qr.token) { status = "二维码已过期，请刷新"; return }
-            let state = try await qishuiAuth.pollQRCode(token: qr.token)
+            if qishuiAuth.isQRCodeExpired(token: token) { pending = nil; status = "二维码已过期，请刷新"; return }
+            let state: QishuiMusicAPI.QRStatus
+            do {
+                state = try await qishuiAuth.pollQRCode(token: token)
+                failures = 0
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error where Self.isTransient(error) {
+                failures += 1
+                if failures >= Self.maxTransientFailures { throw error }
+                continue
+            } catch {
+                // A final (non-transient) answer must not leave a dead code
+                // in pending; same as waitQQMusic().
+                pending = nil
+                throw error
+            }
             try Task.checkCancellation()
             switch state {
             case .waiting: status = "等待使用汽水音乐扫码"
             case .scanned: status = "已扫码，请在汽水音乐中确认"
             case .processing: status = "正在等待平台完成登录，请稍候…"
-            case .expired: status = "二维码已过期，请刷新"; return
+            case .expired: pending = nil; status = "二维码已过期，请刷新"; return
             case .confirmed(let credentials):
+                pending = nil
                 await finish(credentials: credentials, nickname: credentials["nickname"] ?? "汽水音乐用户")
                 return
             }
