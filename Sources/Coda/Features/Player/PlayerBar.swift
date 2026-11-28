@@ -70,6 +70,7 @@ private struct DockedPlayerBar: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                .dynamicTypeSize(.xSmall ... .large)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .contentShape(Rectangle())
