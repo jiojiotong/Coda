@@ -100,7 +100,8 @@ struct AppleMusicLyricsColumn: View {
                                 isBrowsing: isUserScrolling,
                                 isSeekTarget: seekFeedback?.index == index,
                                 fontSize: fontSize,
-                                viewportHeight: viewport.size.height
+                                viewportHeight: viewport.size.height,
+                                centered: centeredLyrics
                             ) {
                                 seekFeedback = LyricSeekFeedback(
                                     index: index, revision: cursor.seekRevision &+ 1
@@ -749,6 +750,7 @@ private struct AppleMusicLyricRow: View, Equatable {
     let isSeekTarget: Bool
     let fontSize: CGFloat
     let viewportHeight: CGFloat
+    let centered: Bool = false
     let seek: () -> Void
 
     @EnvironmentObject private var settings: SettingsManager
@@ -760,7 +762,7 @@ private struct AppleMusicLyricRow: View, Equatable {
         lhs.line == rhs.line && lhs.isActive == rhs.isActive
             && lhs.visualDistance == rhs.visualDistance && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget && lhs.fontSize == rhs.fontSize
-            && lhs.viewportHeight == rhs.viewportHeight
+            && lhs.viewportHeight == rhs.viewportHeight && lhs.centered == rhs.centered
     }
 
     // Both blur and opacity have reached their limits by six rows away.
