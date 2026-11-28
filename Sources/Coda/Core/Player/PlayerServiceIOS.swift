@@ -16,6 +16,30 @@ enum RepeatMode: String, CaseIterable {
     }
 }
 
+/// The transport row's single loop button: one of three modes, no off.
+/// Derived from the two underlying switches (repeatMode + shuffleEnabled) so
+/// the "…" menu, CarPlay and lock-screen commands — which still read those
+/// two switches — stay in sync with the button.
+enum LoopMode {
+    case one, shuffle, all
+
+    var icon: String {
+        switch self {
+        case .one: return "repeat.1"
+        case .shuffle: return "shuffle"
+        case .all: return "repeat"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .one: return "单曲循环"
+        case .shuffle: return "随机循环"
+        case .all: return "顺序循环"
+        }
+    }
+}
+
 /// Where playback started from — listed under "Recently Played" in the Dock
 /// menu, where picking one reloads it and starts playing again.
 ///
@@ -840,6 +864,36 @@ final class PlayerService: ObservableObject {
     func cycleRepeatMode() {
         guard !isFMMode else { return }
         repeatMode = repeatMode.next
+    }
+
+    /// The transport row's loop mode, derived from the two switches.
+    /// Legacy `.off` (settable only from the "…" menu or CarPlay) reads as
+    /// sequential loop; the button itself never lands on off.
+    var loopMode: LoopMode {
+        if shuffleEnabled { return .shuffle }
+        if repeatMode == .one { return .one }
+        return .all
+    }
+
+    /// 单曲循环 → 随机循环 → 顺序循环 → 单曲循环…
+    /// Sets the (repeatMode, shuffleEnabled) pair for the next mode:
+    /// single = (.one, off), shuffle = (.all, on), sequential = (.all, off).
+    /// repeatMode persists via its didSet (UserDefaults "player.repeat");
+    /// shuffleEnabled restores from the playback session (L2094–2095).
+    /// No new persistence is needed.
+    func cycleLoopMode() {
+        guard !isFMMode else { return }
+        switch loopMode {
+        case .one:
+            repeatMode = .all
+            if !shuffleEnabled { toggleShuffle() }
+        case .shuffle:
+            repeatMode = .all
+            if shuffleEnabled { toggleShuffle() }
+        case .all:
+            repeatMode = .one
+            if shuffleEnabled { toggleShuffle() }
+        }
     }
 
     /// Jump to a track in the upcoming list (queue panel click).
