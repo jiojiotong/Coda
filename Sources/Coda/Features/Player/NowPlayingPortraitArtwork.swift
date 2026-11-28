@@ -11,6 +11,9 @@ struct NowPlayingPortraitArtwork: View {
     let image: PlatformImage?
     let isArtworkPage: Bool
     let isPlaying: Bool
+    var fullBleed: Bool = false
+    var panelHeight: CGFloat = 0
+    var trackID: Int? = nil
 
     @State private var bounceScale: CGFloat = 1
 
@@ -20,7 +23,7 @@ struct NowPlayingPortraitArtwork: View {
                 .overlay {
                     if image == nil {
                         Image(systemName: "music.note")
-                            .font(.system(size: 48, weight: .light))
+                            .font(.system(size: fullBleed && isArtworkPage ? min(96, max(48, panelHeight * 0.2)) : 48, weight: .light))
                             .foregroundStyle(.white.opacity(0.3))
                     }
                 }
@@ -31,20 +34,20 @@ struct NowPlayingPortraitArtwork: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: fullBleed && isArtworkPage ? 0 : 12, style: .continuous))
         .scaleEffect(bounceScale)
         .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, y: shadowOffset)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: isPlaying)
-        .task(id: shouldBounce) { await animateBounce() }
+        .task(id: (isArtworkPage, trackID)) { await animateBounce() }
         .onChange(of: reduceMotion) { reduced in
             if reduced { resetBounce() }
         }
     }
 
     private var shouldBounce: Bool { isArtworkPage && isPlaying && !reduceMotion }
-    private var shadowOpacity: Double { isArtworkPage ? (isPlaying ? 0.34 : 0.18) : 0 }
-    private var shadowRadius: CGFloat { isArtworkPage ? (isPlaying ? 26 : 14) : 0 }
-    private var shadowOffset: CGFloat { isArtworkPage ? (isPlaying ? 15 : 8) : 0 }
+    private var shadowOpacity: Double { fullBleed ? 0 : (isArtworkPage ? (isPlaying ? 0.34 : 0.18) : 0) }
+    private var shadowRadius: CGFloat { fullBleed ? 0 : (isArtworkPage ? (isPlaying ? 26 : 14) : 0) }
+    private var shadowOffset: CGFloat { fullBleed ? 0 : (isArtworkPage ? (isPlaying ? 15 : 8) : 0) }
 
     private func resetBounce() {
         var transaction = Transaction(animation: nil)
