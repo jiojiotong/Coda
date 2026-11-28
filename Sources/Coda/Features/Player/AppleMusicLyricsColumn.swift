@@ -762,7 +762,7 @@ private struct AppleMusicLyricRow: View, Equatable {
         lhs.line == rhs.line && lhs.isActive == rhs.isActive
             && lhs.visualDistance == rhs.visualDistance && lhs.isBrowsing == rhs.isBrowsing
             && lhs.isSeekTarget == rhs.isSeekTarget && lhs.fontSize == rhs.fontSize
-            && lhs.viewportHeight == rhs.viewportHeight && lhs.centered == rhs.centered
+            && lhs.viewportHeight == rhs.viewportHeight
     }
 
     // Both blur and opacity have reached their limits by six rows away.
