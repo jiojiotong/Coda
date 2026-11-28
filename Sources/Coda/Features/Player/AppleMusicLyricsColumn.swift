@@ -12,6 +12,17 @@ extension EnvironmentValues {
     }
 }
 
+private struct LyricsCenteredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var lyricsCentered: Bool {
+        get { self[LyricsCenteredKey.self] }
+        set { self[LyricsCenteredKey.self] = newValue }
+    }
+}
+
 #if os(iOS)
 import UIKit
 
@@ -100,8 +111,7 @@ struct AppleMusicLyricsColumn: View {
                                 isBrowsing: isUserScrolling,
                                 isSeekTarget: seekFeedback?.index == index,
                                 fontSize: fontSize,
-                                viewportHeight: viewport.size.height,
-                                centered: centeredLyrics
+                                viewportHeight: viewport.size.height
                             ) {
                                 seekFeedback = LyricSeekFeedback(
                                     index: index, revision: cursor.seekRevision &+ 1
@@ -139,6 +149,7 @@ struct AppleMusicLyricsColumn: View {
                         }
                         Color.clear.frame(height: viewport.size.height * (1 - anchor.y))
                     }
+                    .environment(\.lyricsCentered, centeredLyrics)
                     .padding(.horizontal, flushPanelEdges ? 0 : 28)
                     .coordinateSpace(name: "appleMusicLyricContent")
                     .background {
@@ -751,13 +762,13 @@ private struct AppleMusicLyricRow: View, Equatable {
     let isSeekTarget: Bool
     let fontSize: CGFloat
     let viewportHeight: CGFloat
-    let centered: Bool = false
     let seek: () -> Void
 
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject private var blurGate = LyricBlurGate.shared
+    @Environment(\.lyricsCentered) private var centered: Bool
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.line == rhs.line && lhs.isActive == rhs.isActive
@@ -808,13 +819,13 @@ private struct AppleMusicLyricRow: View, Equatable {
 
     var body: some View {
         Button(action: seek) {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: centered ? .center : .leading, spacing: 0) {
                 romanization
                 // Keep the typesetting constant and animate a transform instead
                 // of changing the font size: wrapping stays stable on line changes.
                 LyricMainText(
                     line: line, isActive: isActive, size: fontSize, weight: .bold,
-                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1
+                    verbatim: settings.verbatimLyrics, inactiveOpacity: 1, alignment: centered ? .center : .left
                 )
                 if settings.showLyricsTranslation, let translation = line.translation {
                     Text(translation)
@@ -825,11 +836,11 @@ private struct AppleMusicLyricRow: View, Equatable {
                 }
             }
             .foregroundStyle(.white)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(centered ? .center : .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
             .opacity(opacity)
-            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: .leading)
+            .scaleEffect(isActive || isBrowsing || isSeekTarget ? 1 : 0.98, anchor: centered ? .center : .leading)
             // A transparent shadow still costs an offscreen pass per visible row.
             .shadow(color: .white.opacity(isActive ? 0.14 : 0), radius: isActive ? 12 : 0)
             .animation(reduceMotion ? nil : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),
