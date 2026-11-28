@@ -227,9 +227,13 @@ import Testing
             Double(zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(a.count)
         }
         func brightness(_ p: [UInt8]) -> Double {
-            stride(from: 0, to: p.count, by: 4).reduce(0.0) {
-                $0 + Double(p[$1]) * 0.114 + Double(p[$1 + 1]) * 0.587 + Double(p[$1 + 2]) * 0.299
-            } / Double(300 * 210)
+            let sum = stride(from: 0, to: p.count, by: 4).reduce(0.0) { acc, i in
+                let b = Double(p[i]) * 0.114
+                let g = Double(p[i + 1]) * 0.587
+                let r = Double(p[i + 2]) * 0.299
+                return acc + b + g + r
+            }
+            return sum / Double(300 * 210)
         }
         #expect(difference(start, moved) > 5)
         #expect(difference(moved, kick) > 0.5)
