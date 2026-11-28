@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFAudio
 
 #if os(iOS)
 // SPDX-License-Identifier: GPL-3.0-only
@@ -33,6 +34,23 @@ private enum PortraitPageMotion {
 }
 #endif
 
+#if os(iOS)
+final class SystemVolume: ObservableObject {
+    @Published private(set) var fraction = Double(AVAudioSession.sharedInstance().outputVolume)
+
+    private var observation: NSKeyValueObservation?
+
+    init() {
+        observation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.initial, .new]) {
+            [weak self] _, _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.fraction = Double(AVAudioSession.sharedInstance().outputVolume)
+            }
+        }
+    }
+}
+#endif
+
 /// Immersive full-window now-playing page: artwork-driven flowing backdrop,
 /// large artwork on the left, big synced lyrics on the right.
 struct NowPlayingView: View {
@@ -63,6 +81,9 @@ struct NowPlayingView: View {
     @State private var portraitLyricsExitStartedAt: ContinuousClock.Instant?
     @State private var portraitPreparedLyricsTrackID: Int?
     @State private var portraitArtworkPageFrame: CGRect = .zero
+    #if os(iOS)
+    @StateObject private var systemVolume = SystemVolume()
+    #endif
     @State private var portraitControlsCollapsed = false
     @State private var portraitControlsHeight: CGFloat = 320
     @State private var portraitControlsActivityGeneration = 0
@@ -246,11 +267,9 @@ struct NowPlayingView: View {
         var progressGap: CGFloat { 24 * scale }
         var transportHeight: CGFloat { 82 * scale }
         var transportGap: CGFloat { 36 * scale }
-        var volumeHeight: CGFloat { 32 * scale }
-        var utilityGap: CGFloat { 4 * scale }
         var utilityHeight: CGFloat { 50 * scale }
         var trackHeight: CGFloat { 7 * scale }
-        var totalHeight: CGFloat { 280 * scale }
+        var totalHeight: CGFloat { 244 * scale }
     }
 
     private func playbackControls<Utility: View>(width: CGFloat, animated: Bool = false,
@@ -267,16 +286,22 @@ struct NowPlayingView: View {
                 PlayerTransportControls(width: width, height: metrics.transportHeight)
             }
             Color.clear.frame(height: metrics.transportGap)
-            controlLayer(animated: animated, offset: 148, showDelay: 0.075, hideDelay: 0.025) {
-                volumeControl(rowHeight: metrics.volumeHeight, trackHeight: metrics.trackHeight)
-            }
-            Color.clear.frame(height: metrics.utilityGap)
             controlLayer(animated: animated, offset: 128, showDelay: 0.10, hideDelay: 0) {
                 utility().frame(height: metrics.utilityHeight)
             }
         }
         .frame(width: width)
-        .fixedSize(horizontal: false, vertical: true)
+    .fixedSize(horizontal: false, vertical: true)
+    #if os(iOS)
+    .background {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("音量")
+            .accessibilityValue("\(Int(systemVolume.fraction * 100))%")
+            .accessibilityHint("按音量键调节，也可在控制中心调节")
+    }
+    #endif
     }
 
     @ViewBuilder
@@ -455,7 +480,7 @@ struct NowPlayingView: View {
             .allowsHitTesting(!showsArtwork)
             .accessibilityHidden(showsArtwork)
 
-            portraitArtworkContent(width: width)
+            portraitArtworkContent(width: width, fullWidth: size.width)
                 .offset(y: showsArtwork || reducePlayerMotion ? 0 : -300)
                 .opacity(showsArtwork ? 1 : 0)
                 .allowsHitTesting(showsArtwork)
@@ -483,7 +508,7 @@ struct NowPlayingView: View {
         }
         .frame(width: width)
         .background {
-            portraitArtworkContent(width: width, measuresArtwork: true)
+            portraitArtworkContent(width: width, fullWidth: size.width, measuresArtwork: true)
                 .hidden()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -549,44 +574,130 @@ struct NowPlayingView: View {
         .accessibilityIdentifier("portraitNowPlaying")
     }
 
-    /// Artwork occupies the space above metadata and the same playback controls.
+    private var portraitUsesFullBleedArtwork: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+    }
+
+    // 胶囊只负责显示 + 点按回调；外层状态由 portraitArtworkContent 以闭包传入
+    private struct NowPlayingLyricPreviewCapsule: View {
+        @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
+        @EnvironmentObject private var player: PlayerService
+        @Environment(\.colorSchemeContrast) private var contrast
+        var onTap: () -> Void
+
+        var body: some View {
+            Group {
+                if let idx = cursor.activeIndex, let lyrics = player.lyrics,
+                   lyrics.lines.indices.contains(idx) {
+                    let line = lyrics.lines[idx].text
+                    Button(action: onTap) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "mic.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(line)
+                                .font(.system(size: 15, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(Capsule().fill(.white.opacity(contrast == .increased ? 0.30 : 0.22)))
+                        .overlay(Capsule().stroke(.white.opacity(contrast == .increased ? 0.5 : 0.3), lineWidth: 0.5))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("当前歌词：\(line)")
+                    .accessibilityHint("切换到歌词页")
+                    .accessibilityIdentifier("lyricPreviewCapsule")
+                }
+            }
+        }
+    }
+
+/// Artwork occupies the space above metadata and the same playback controls.
     /// Its size follows the available height so small phones keep every control reachable.
-    private func portraitArtworkContent(width: CGFloat, measuresArtwork: Bool = false) -> some View {
+    private func portraitArtworkContent(width: CGFloat, fullWidth: CGFloat, measuresArtwork: Bool = false) -> some View {
         GeometryReader { available in
             let controlsWidth = portraitControlsWidth(availableWidth: width)
             let metrics = ControlMetrics(width: controlsWidth)
             let controlsHeight = metrics.progressHeight + metrics.progressGap
                 + metrics.transportHeight + metrics.transportGap
-                + metrics.volumeHeight + metrics.utilityGap + metrics.utilityHeight
+                + metrics.utilityHeight
             let coverSize = max(0, min(width,
                 available.size.height - controlsHeight - iPadMetadataHeight - 32))
             VStack(spacing: 0) {
-                portraitArtworkLink(size: coverSize, expanded: true)
-                    .background {
-                        if measuresArtwork {
-                            GeometryReader { geometry in
-                                Color.clear.preference(key: PortraitArtworkFrameKey.self,
-                                    value: geometry.frame(in: .named("NowPlayingPortraitArtwork")))
+                if portraitUsesFullBleedArtwork {
+                    portraitFullBleedArtworkLink(fullWidth: fullWidth)
+                        .background {
+                            if measuresArtwork {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: PortraitArtworkFrameKey.self,
+                                        value: geometry.frame(in: .named("NowPlayingPortraitArtwork")))
+                                }
                             }
                         }
+
+                    NowPlayingTrackInfoRow(
+                        onOpenDestination: openTrackDestination,
+                        largeMetadata: true,
+                        usesPortraitHeaderSizing: true,
+                        movesMoreToDeviceRow: true,
+                        showsMoreBesideFavorite: true,
+                        usesArtworkPageSizing: true,
+                        artistCapsule: true,
+                        metadataWidth: max(0, controlsWidth - portraitMetadataActionsWidth),
+                        onAddToPlaylist: togglePlaylistPanel
+                    )
+                    .frame(width: controlsWidth, alignment: .leading)
+                    .frame(minHeight: iPadMetadataHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 20)
+                    .padding(.bottom, 12)
+
+                    NowPlayingLyricPreviewCapsule {
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            portraitControlsCollapsed = false
+                        }
+                        showsSingleColumnLyrics = iPadPanel == .lyrics && playlistTrack == nil
+                            ? !showsSingleColumnLyrics : true
+                        playlistTrack = nil
+                        iPadPanel = .lyrics
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                NowPlayingTrackInfoRow(
-                    onOpenDestination: openTrackDestination,
-                    largeMetadata: true,
-                    usesPortraitHeaderSizing: true,
-                    movesMoreToDeviceRow: true,
-                    showsMoreBesideFavorite: true,
-                    metadataWidth: max(0, controlsWidth - portraitMetadataActionsWidth),
-                    onAddToPlaylist: togglePlaylistPanel
-                )
-                .frame(width: controlsWidth, alignment: .leading)
-                .frame(minHeight: iPadMetadataHeight)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 20)
-                .padding(.bottom, 12)
-                Color.clear.frame(height: controlsHeight)
-                    .accessibilityHidden(true)
+                    .frame(width: controlsWidth, alignment: .leading)
+
+                    Color.clear.frame(height: controlsHeight)
+                        .accessibilityHidden(true)
+                } else {
+                    portraitArtworkLink(size: coverSize, expanded: true)
+                        .background {
+                            if measuresArtwork {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(key: PortraitArtworkFrameKey.self,
+                                        value: geometry.frame(in: .named("NowPlayingPortraitArtwork")))
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    NowPlayingTrackInfoRow(
+                        onOpenDestination: openTrackDestination,
+                        largeMetadata: true,
+                        usesPortraitHeaderSizing: true,
+                        movesMoreToDeviceRow: true,
+                        showsMoreBesideFavorite: true,
+                        metadataWidth: max(0, controlsWidth - portraitMetadataActionsWidth),
+                        onAddToPlaylist: togglePlaylistPanel
+                    )
+                    .frame(width: controlsWidth, alignment: .leading)
+                    .frame(minHeight: iPadMetadataHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 20)
+                    .padding(.bottom, 12)
+
+                    Color.clear.frame(height: controlsHeight)
+                        .accessibilityHidden(true)
+                }
             }
             .frame(width: width, height: available.size.height)
         }
@@ -598,9 +709,10 @@ struct NowPlayingView: View {
     private func portraitSharedArtwork(expanded: Bool, headerLeading: CGFloat) -> some View {
         if portraitArtworkPageFrame.width > 0 {
             let frame = expanded ? portraitArtworkPageFrame : CGRect(x: headerLeading, y: 0, width: 72, height: 72)
-            let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.74) / 2 : 0
+            let fullBleed = portraitUsesFullBleedArtwork
+            let pausedInset = expanded && !player.isPlaying && !fullBleed ? frame.width * (1 - 0.74) / 2 : 0
             let displayedFrame = frame.insetBy(dx: pausedInset, dy: pausedInset)
-            NowPlayingPortraitArtwork(image: artworkImage, isArtworkPage: expanded, isPlaying: player.isPlaying)
+            NowPlayingPortraitArtwork(image: artworkImage, isArtworkPage: expanded, isPlaying: player.isPlaying, fullBleed: fullBleed, panelHeight: portraitArtworkPageFrame.height, trackID: player.currentTrack?.id)
                 .frame(width: displayedFrame.width, height: displayedFrame.height)
                 .position(x: displayedFrame.midX, y: displayedFrame.midY)
                 .animation(PortraitPageMotion.artwork(reduced: reducePlayerMotion), value: expanded)
@@ -627,6 +739,28 @@ struct NowPlayingView: View {
             .accessibilityIdentifier(expanded ? "portraitLargeArtwork" : "portraitSmallArtwork")
         } else {
             Color.clear.frame(width: size, height: size)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    // 须 @ViewBuilder：无专辑时须回 Color.clear，否则 some View 无返回值编不过
+    @ViewBuilder
+    private func portraitFullBleedArtworkLink(fullWidth: CGFloat) -> some View {
+        if let album = player.currentTrack?.album, album.id != 0 {
+            Button {
+                openTrackDestination(.album(album.id))
+            } label: {
+                Color.clear
+                    .frame(width: fullWidth, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .noFocusRing()
+            .accessibilityLabel("打开专辑：\(album.name)")
+            .accessibilityIdentifier("portraitLargeArtwork")
+        } else {
+            Color.clear.frame(width: fullWidth, maxHeight: .infinity)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -747,7 +881,7 @@ struct NowPlayingView: View {
                                 selected: iPadPanel == .lyrics && playlistTrack == nil
                                     && (!allowsArtwork || showsSingleColumnLyrics)) {
                     // Only the resident page layers animate. Do not propagate
-                    // a layout animation into the lyric glyphs or volume slider.
+                    // a layout animation into the lyric glyphs.
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
@@ -828,15 +962,9 @@ struct NowPlayingView: View {
     }
 
     private func iPadRegularLayout(size: CGSize) -> some View {
-        #if os(macOS)
-        let allowsHidingVolume = true
-        #else
-        let allowsHidingVolume = false
-        #endif
         // Cover, controls and gaps are solved together so tall viewports
         // scale and center the column instead of leaving a hole above the footer.
-        let plan = NowPlayingSplitColumnPlan(size: size, metadataHeight: iPadMetadataHeight,
-                                             allowsHidingVolume: allowsHidingVolume)
+        let plan = NowPlayingSplitColumnPlan(size: size, metadataHeight: iPadMetadataHeight)
         let layout = plan.geometry
         let footerHeight = plan.footerHeight
         return HStack(spacing: 0) {
@@ -882,7 +1010,7 @@ struct NowPlayingView: View {
         let contentHeight = geometry(reserving: 0).contentHeight
         // Landscape height is scarce; size the controls by height so the
         // lyrics keep a usable band while the controls are showing.
-        let metrics = ControlMetrics(scale: min(1, max(0.72, contentHeight * 0.62 / 280)))
+        let metrics = ControlMetrics(scale: min(1, max(0.72, contentHeight * 0.62 / 244)))
         // The song row shares its center line with the right column's bottom
         // utility bar (device, comments, queue, lyrics), so the playlist and
         // favorite buttons sit level with them. A taller row may reach into
@@ -1125,10 +1253,6 @@ struct NowPlayingView: View {
                     .padding(.bottom, plan.progressGap)
                 PlayerTransportControls(width: controlsWidth, height: plan.transportHeight,
                                         maxGlyphScale: plan.scale)
-                if plan.showsVolume {
-                    volumeControl(rowHeight: plan.volumeHeight, trackHeight: trackHeight)
-                        .padding(.top, plan.transportGap)
-                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(width: controlsWidth)
@@ -1144,26 +1268,16 @@ struct NowPlayingView: View {
             .accessibilityIdentifier("splitPlayerLeftFooter")
         }
         .frame(width: columnWidth)
+    #if os(iOS)
+    .background {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("音量")
+            .accessibilityValue("\(Int(systemVolume.fraction * 100))%")
+            .accessibilityHint("按音量键调节，也可在控制中心调节")
     }
-
-    private func volumeControl(rowHeight: CGFloat,
-                               trackHeight: CGFloat = NowPlayingSliderStyle.trackHeight) -> some View {
-        HStack(spacing: Theme.Spacing.control) {
-            Image(systemName: "speaker.fill").font(.system(size: 13))
-            #if os(iOS) && !targetEnvironment(simulator)
-            IOSSystemVolumeSlider(trackHeight: trackHeight, showsLevelIcon: true).frame(height: rowHeight)
-            #else
-            // The simulator has no system volume route (MPVolumeView shows
-            // "No Volume Available"), so drive the in-app gain there instead.
-            PlayerSlider(fraction: Double(player.volume), trackHeight: trackHeight,
-                         onChanged: { player.volume = Float($0) },
-                         onEnded: { player.volume = Float($0) })
-                .frame(height: rowHeight)
-            PlayerVolumeIcon(volume: Double(player.volume))
-            #endif
-        }
-        .foregroundStyle(.white.opacity(0.6))
-        .frame(height: rowHeight)
+    #endif
     }
 
     private func desktopRegularLayout(size: CGSize) -> some View {
@@ -1172,7 +1286,7 @@ struct NowPlayingView: View {
 
     private func compactLayout(size: CGSize) -> some View {
         let width = max(0, min(size.width - 64, 420))
-        let artworkDim = max(0, min(width, size.height - 420))
+        let artworkDim = max(0, min(width, size.height - 380))
         let metrics = ControlMetrics(width: width)
         let showsContentPanel = showLyricsOnMobile || playlistTrack != nil || iPadPanel != .lyrics
         return VStack(spacing: Theme.Spacing.small) {
@@ -1195,7 +1309,6 @@ struct NowPlayingView: View {
                                trackHeight: metrics.trackHeight)
                 .frame(width: width)
             PlayerTransportControls(width: width)
-            volumeControl(rowHeight: metrics.volumeHeight, trackHeight: metrics.trackHeight)
             HStack {
                 CurrentPlaybackDeviceButton(showsName: false)
                 Spacer()
@@ -1310,7 +1423,7 @@ struct LyricMainText: View {
     let weight: Font.Weight
     let verbatim: Bool
     var inactiveOpacity: Double = 0.45
-
+    var alignment: NSTextAlignment = .left
     var body: some View {
         let words = line.words ?? []
         let karaoke = isActive && verbatim && !words.isEmpty
@@ -1318,12 +1431,13 @@ struct LyricMainText: View {
         // frame karaoke drawing is an overlay and cannot resize the scroll rows.
         LyricText(
             line: line, size: size, weight: weight,
-            color: .white.opacity(isActive ? 1 : (verbatim ? min(inactiveOpacity, 0.25) : inactiveOpacity))
-        )
-        .opacity(karaoke ? 0 : 1)
-        .overlay(alignment: .topLeading) {
+            color: .white.opacity(isActive ? 1 : (verbatim ? min(inactiveOpacity, 0.25) : inactiveOpacity)),
+        alignment: alignment
+    )
+    .opacity(karaoke ? 0 : 1)
+    .overlay(alignment: alignment == .center ? .top : .topLeading) {
             if karaoke {
-                ActiveKaraokeLyricText(line: line, words: words, size: size, weight: weight)
+                ActiveKaraokeLyricText(line: line, words: words, size: size, weight: weight, alignment: alignment)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -1356,6 +1470,7 @@ private struct ActiveKaraokeLyricText: View {
     let words: [LyricWord]
     let size: CGFloat
     let weight: Font.Weight
+    var alignment: NSTextAlignment = .left
     @EnvironmentObject private var player: PlayerService
     @ObservedObject private var cursor = PlayerService.shared.lyricsCursor
     @ObservedObject private var windowVisibility = MainWindowVisibility.shared
@@ -1380,8 +1495,9 @@ private struct ActiveKaraokeLyricText: View {
         // playback tick or re-lays out LazyVStack during a karaoke wipe.
         KaraokeLyricLine(
             line: line, words: words, size: size, weight: weight,
-            playing: lyricsPresented && player.isPlaying && windowVisibility.isVisible && allowsAnimation
-        )
+            playing: lyricsPresented && player.isPlaying && windowVisibility.isVisible && allowsAnimation,
+        alignment: alignment
+    )
         .padding(-8) // Native drawing reserves room for glow and lifted ascenders.
         .id(cursor.seekRevision)
     }
@@ -1394,11 +1510,14 @@ private struct NowPlayingTrackInfoRow: View {
     @EnvironmentObject private var account: AccountStore
     @Environment(\.playlistPanelSelected) private var playlistPanelSelected
     @State private var showAddToPlaylist = false
+    @Environment(\.colorSchemeContrast) private var contrast
     let onOpenDestination: (Destination) -> Void
     var metadataOnly = false
     var actionsOnly = false
     var largeMetadata = false
     var usesPortraitHeaderSizing = false
+    var usesArtworkPageSizing = false
+    var artistCapsule = false
     var movesMoreToDeviceRow = false
     var showsMoreBesideFavorite = false
     var metadataWidth: CGFloat? = nil
@@ -1408,6 +1527,7 @@ private struct NowPlayingTrackInfoRow: View {
 
     private var titleFont: Font {
         if let metadataScale { return .system(size: 17 * metadataScale, weight: .semibold) }
+        if usesArtworkPageSizing { return .system(size: 30, weight: .bold) }
         return usesPortraitHeaderSizing ? .title3.weight(.semibold) : (largeMetadata ? Theme.Typography.cardTitle : Theme.Typography.trackTitle)
     }
 
@@ -1459,7 +1579,7 @@ private struct NowPlayingTrackInfoRow: View {
         alignment: HorizontalAlignment,
         textAlignment: TextAlignment
     ) -> some View {
-        VStack(alignment: alignment, spacing: usesPortraitHeaderSizing ? 2 : Theme.Spacing.tight) {
+        VStack(alignment: alignment, spacing: usesArtworkPageSizing ? 10 : (usesPortraitHeaderSizing ? 2 : Theme.Spacing.tight)) {
             HStack(spacing: 6) {
                 Text(player.currentTrack?.name ?? "")
                     .font(titleFont)
@@ -1467,6 +1587,9 @@ private struct NowPlayingTrackInfoRow: View {
                     .lineLimit(1)
             }
             if let track = player.currentTrack {
+            if artistCapsule {
+                artistCapsules(for: track)
+            } else {
                 NowPlayingTrackDestinationLinks(
                     track: track,
                     font: subtitleFont,
@@ -1475,9 +1598,34 @@ private struct NowPlayingTrackInfoRow: View {
                 )
             }
         }
+        }
         .multilineTextAlignment(textAlignment)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("immersiveTrackMetadata")
+    }
+
+    private func artistCapsules(for track: Track) -> some View {
+        HStack(spacing: 8) {
+            ForEach(track.artists) { artist in
+                if artist.id != 0 {
+                    Button { onOpenDestination(.artist(artist.id)) } label: {
+                        artistCapsuleLabel(artist.name)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    artistCapsuleLabel(artist.name)
+                }
+            }
+        }
+    }
+
+    private func artistCapsuleLabel(_ name: String) -> some View {
+        Text(name)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(.white.opacity(0.9))
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(Capsule().fill(.white.opacity(contrast == .increased ? 0.30 : 0.22)))
+            .overlay(Capsule().stroke(.white.opacity(contrast == .increased ? 0.5 : 0.3), lineWidth: 0.5))
     }
 
     private var addToPlaylistButton: some View {
