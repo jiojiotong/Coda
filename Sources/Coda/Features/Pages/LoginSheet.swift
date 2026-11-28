@@ -14,12 +14,28 @@ struct NeteaseLoginSheet: View {
         case failed(String)
     }
 
+    private enum LoginMethod: String, CaseIterable {
+        case qr = "扫码登录"
+        case phone = "手机号登录"
+    }
+
     @State private var phase: Phase = .loading
     @State private var qrImage: PlatformImage?
     @State private var unikey: String?
     @State private var pollTask: Task<Void, Never>?
     /// Holds the new account's cookies while adding, so the active session is never touched.
     @State private var isolatedClient = NeteaseClient(configuration: .ephemeral, persistsCookies: false)
+
+    // MARK: - Phone login
+
+    @State private var method: LoginMethod = .qr
+    @State private var phone = ""
+    @State private var captcha = ""
+    @State private var phoneMessage: String?
+    @State private var isSendingSMS = false
+    @State private var isPhoneLoggingIn = false
+    @State private var smsCountdown = 0
+    @State private var smsCountdownTask: Task<Void, Never>?
 
     @EnvironmentObject private var account: AccountStore
     // Shared instance: the macOS Settings scene presents this sheet outside the main window's environment.
@@ -33,7 +49,17 @@ struct NeteaseLoginSheet: View {
                 .font(Theme.Typography.sectionTitle)
                 .padding(.top, Theme.Spacing.section)
 
-            qrSection
+            Picker("登录方式", selection: $method) {
+                ForEach(LoginMethod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+
+            if method == .qr {
+                qrSection
+            } else {
+                phoneSection
+            }
 
             Button("取消") {
                 dismiss()
@@ -47,11 +73,22 @@ struct NeteaseLoginSheet: View {
         .overlay(alignment: .top) {
             if let toast = toasts.current { ToastView(toast: toast).padding(.top, Theme.Spacing.small) }
         }
-        .onAppear { startLogin() }
-        .onDisappear { pollTask?.cancel() }
+        .onAppear { if method == .qr { startLogin() } }
+        .onDisappear {
+            pollTask?.cancel()
+            smsCountdownTask?.cancel()
+        }
+        .onChange(of: method) { _ in
+            if method == .qr {
+                startLogin()
+            } else {
+                pollTask?.cancel()
+            }
+        }
         // Coming back from the NetEase app (single-device flow): if polling
         // died while we were in the background, pick it up again.
         .onChange(of: scenePhase) { _ in
+            guard method == .qr else { return }
             guard scenePhase == .active else { return }
             if case .failed = phase { startLogin(reusingKey: true) }
             else if pollTask == nil || pollTask?.isCancelled == true { startLogin(reusingKey: true) }
@@ -206,6 +243,118 @@ struct NeteaseLoginSheet: View {
                     phase = .failed(error.localizedDescription)
                 }
             }
+        }
+    }
+
+    // MARK: - Phone login
+
+    private var cleanedPhone: String { phone.filter(\.isNumber) }
+    private var cleanedCaptcha: String { captcha.filter(\.isNumber) }
+    private var isPhoneValid: Bool { cleanedPhone.count == 11 && cleanedPhone.hasPrefix("1") }
+    private var isCaptchaValid: Bool { cleanedCaptcha.count >= 4 && cleanedCaptcha.count <= 6 }
+
+    private var phoneSection: some View {
+        VStack(spacing: Theme.Spacing.section) {
+            Text("输入手机号，获取短信验证码登录")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+
+            TextField("手机号", text: $phone)
+                .keyboardType(.numberPad)
+                .textContentType(.telephoneNumber)
+                .textFieldStyle(.roundedBorder)
+                .disabled(isPhoneLoggingIn)
+
+            HStack(spacing: Theme.Spacing.small) {
+                TextField("短信验证码", text: $captcha)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(isPhoneLoggingIn)
+                Button(smsCountdown > 0 ? "\(smsCountdown)s 后重发" : "获取验证码") {
+                    Task { await sendSMS() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!isPhoneValid || isSendingSMS || smsCountdown > 0 || isPhoneLoggingIn)
+            }
+
+            if let phoneMessage {
+                Text(phoneMessage)
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            Button("登录") {
+                Task { await loginWithPhone() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
+            .disabled(!isPhoneValid || !isCaptchaValid || isPhoneLoggingIn)
+            .opacity(isPhoneLoggingIn ? 0.6 : 1)
+        }
+        .padding(.horizontal)
+    }
+
+    private func startSMSCountdown() {
+        smsCountdownTask?.cancel()
+        smsCountdown = 60
+        smsCountdownTask = Task {
+            while smsCountdown > 0 && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { break }
+                smsCountdown -= 1
+            }
+        }
+    }
+
+    private func sendSMS() async {
+        guard isPhoneValid else {
+            phoneMessage = "请输入 11 位手机号"
+            return
+        }
+        isSendingSMS = true
+        defer { isSendingSMS = false }
+        do {
+            if addsAccount {
+                try await NeteaseAPI.sendSMSCode(phone: cleanedPhone, using: isolatedClient)
+            } else {
+                try await NeteaseAPI.sendSMSCode(phone: cleanedPhone)
+            }
+            phoneMessage = "验证码已发送，请注意查收短信"
+            startSMSCountdown()
+        } catch {
+            phoneMessage = error.localizedDescription
+        }
+    }
+
+    private func loginWithPhone() async {
+        guard isPhoneValid, isCaptchaValid else {
+            phoneMessage = "请填写正确的手机号和验证码"
+            return
+        }
+        isPhoneLoggingIn = true
+        defer { isPhoneLoggingIn = false }
+        do {
+            if addsAccount {
+                try await NeteaseAPI.loginCellphone(phone: cleanedPhone, captcha: cleanedCaptcha, using: isolatedClient)
+                let profile = try? await NeteaseAPI.userAccount(using: isolatedClient)
+                let item = try await MusicAccountManager.shared.addAccount(
+                    provider: .netease, credentials: isolatedClient.authenticationCookies(), nickname: profile?.nickname ?? "")
+                phase = .success
+                ToastCenter.shared.show(MusicAccountManager.shared.addedMessage(for: item))
+                dismiss()
+            } else {
+                try await NeteaseAPI.loginCellphone(phone: cleanedPhone, captcha: cleanedCaptcha)
+                phase = .success
+                PlayerService.shared.resetForMusicAccountChange()
+                await account.bootstrap()
+                ToastCenter.shared.show(String(localized: "欢迎回来，\(account.profile?.nickname ?? "")"))
+                dismiss()
+            }
+        } catch {
+            phoneMessage = error.localizedDescription
         }
     }
 
