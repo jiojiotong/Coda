@@ -9,7 +9,7 @@ enum NowPlayingPresentationMetrics {
     static let indicatorWidth: CGFloat = 60
     static let indicatorHeight: CGFloat = 5
     static let indicatorHitWidth: CGFloat = 180
-    static let indicatorHitHeight: CGFloat = 82
+    static let indicatorHitHeight: CGFloat = 44
 
     static let dismissDistance: CGFloat = 110
     static let dismissPrediction: CGFloat = 190
