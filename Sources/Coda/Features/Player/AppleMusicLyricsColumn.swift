@@ -93,7 +93,7 @@ struct AppleMusicLyricsColumn: View {
                     LazyVStack(alignment: stackAlignment, spacing: 25 * fontSize / 36) {
                         Color.clear.frame(height: viewport.size.height * anchor.y)
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
-                            AppleMusicLyricRow(
+                            let row = AppleMusicLyricRow(
                                 line: line,
                                 isActive: cursor.activeIndices.contains(index),
                                 distance: index - (activeIndex ?? 0),
@@ -112,6 +112,7 @@ struct AppleMusicLyricsColumn: View {
                             }
                             // Rows only re-render when their own visual inputs
                             // change; a line change touches a handful of rows.
+                            row
                             .equatable()
                             #if os(macOS)
                             .modifier(DesktopLyricScrollPosition(phase: movement?.position(for: index) ?? .idle))
