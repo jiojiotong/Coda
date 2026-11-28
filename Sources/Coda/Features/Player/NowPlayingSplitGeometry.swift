@@ -49,8 +49,6 @@ struct NowPlayingSplitGeometry: Equatable {
 /// 3. The rest of the height is shared between the inner gaps (capped) and
 ///    equal space above and below the cover and controls, which centers
 ///    them between the handle and the footer.
-/// 4. On short Mac windows the volume row goes away before the cover
-///    becomes too small (macOS keeps its system volume control).
 struct NowPlayingSplitColumnPlan: Equatable {
     // Base sizes at scale 1, measured from Apple Music's iPad player.
     static let referenceCover: CGFloat = 420
@@ -59,11 +57,9 @@ struct NowPlayingSplitColumnPlan: Equatable {
     static let baseMetadataHeight: CGFloat = 56
     static let baseProgressHeight: CGFloat = 52
     static let baseTransportHeight: CGFloat = 64
-    static let baseVolumeHeight: CGFloat = 32
     static let baseArtworkGap: CGFloat = 32
     static let baseMetadataGap: CGFloat = 12
     static let baseProgressGap: CGFloat = 12
-    static let baseTransportGap: CGFloat = 25
     static let footerHeight: CGFloat = 44
     static let minimumFooterGap: CGFloat = 16
     /// Leftover height kept before the margins start shrinking to grow the cover.
@@ -71,22 +67,17 @@ struct NowPlayingSplitColumnPlan: Equatable {
     /// Share of the leftover height the inner gaps may take, and their cap.
     static let gapSurplusShare: CGFloat = 0.35
     static let maximumGapGrowth: CGFloat = 0.5
-    static let volumeHidingCover: CGFloat = 260
-
     let geometry: NowPlayingSplitGeometry
     let coverSize: CGFloat
     let scale: CGFloat
     let metadataHeight: CGFloat
     let progressHeight: CGFloat
     let transportHeight: CGFloat
-    let volumeHeight: CGFloat
     let artworkGap: CGFloat
     let metadataGap: CGFloat
     let progressGap: CGFloat
-    let transportGap: CGFloat
     let topPadding: CGFloat
     let footerGap: CGFloat
-    let showsVolume: Bool
 
     var footerHeight: CGFloat { Self.footerHeight }
     var horizontalInset: CGFloat { geometry.horizontalInset }
@@ -94,62 +85,52 @@ struct NowPlayingSplitColumnPlan: Equatable {
     /// Cover plus controls, without the padding above and the footer below.
     var blockHeight: CGFloat {
         coverSize + artworkGap + metadataHeight + metadataGap + progressHeight + progressGap
-            + transportHeight + (showsVolume ? transportGap + volumeHeight : 0)
+            + transportHeight
     }
     var totalHeight: CGFloat { topPadding + blockHeight + footerGap + footerHeight }
 
     /// - Parameters:
     ///   - metadataHeight: the metadata row height at scale 1, including Dynamic Type.
-    ///   - allowsHidingVolume: true where the system provides another volume control.
-    init(size: CGSize, metadataHeight: CGFloat = Self.baseMetadataHeight,
-         allowsHidingVolume: Bool = false) {
+    init(size: CGSize, metadataHeight: CGFloat = Self.baseMetadataHeight) {
         let base = NowPlayingSplitGeometry(size: size, reservedLeftHeight: 0)
         let content = base.contentHeight
         let half = base.halfWidth
         let preferredInset = min(72, max(24, size.width * 0.05))
         let minimumInset = min(preferredInset, max(32, size.width * 0.03))
 
-        func stack(_ s: CGFloat, volume: Bool) -> CGFloat {
+        func stack(_ s: CGFloat) -> CGFloat {
             let rows = metadataHeight + Self.baseProgressHeight + Self.baseTransportHeight
-                + (volume ? Self.baseVolumeHeight : 0)
             let gaps = Self.baseArtworkGap + Self.baseMetadataGap + Self.baseProgressGap
-                + (volume ? Self.baseTransportGap : 0)
             return (rows + gaps) * s + Self.minimumFooterGap + Self.footerHeight
         }
         func clampScale(_ cover: CGFloat) -> CGFloat {
             min(Self.maximumScale, max(Self.minimumScale, cover / Self.referenceCover))
         }
-        func cover(scale s: CGFloat, volume: Bool) -> CGFloat {
-            let heightLimit = content - stack(s, volume: volume)
+        func cover(scale s: CGFloat) -> CGFloat {
+            let heightLimit = content - stack(s)
             let preferred = min(half - preferredInset * 2, heightLimit)
             // Grow into the leftover height beyond a comfortable margin.
             let growth = max(0, heightLimit - preferred - Self.comfortableSurplus)
             let widest = half - minimumInset * 2
             return max(0, min(widest, heightLimit, preferred + growth))
         }
-        func solve(volume: Bool) -> (cover: CGFloat, scale: CGFloat) {
+        func solve() -> (cover: CGFloat, scale: CGFloat) {
             // Cover and scale depend on each other; the loop contracts quickly
             // because one point of scale costs well under one point of cover.
             var s: CGFloat = 1
             var c: CGFloat = 0
             for _ in 0..<8 {
-                c = cover(scale: s, volume: volume)
+                c = cover(scale: s)
                 s = clampScale(c)
             }
-            return (cover(scale: s, volume: volume), s)
+            return (cover(scale: s), s)
         }
 
-        var showsVolume = true
-        var solved = solve(volume: true)
-        if allowsHidingVolume && solved.cover < Self.volumeHidingCover {
-            showsVolume = false
-            solved = solve(volume: false)
-        }
+        let solved = solve()
         let s = solved.scale
         let coverSize = solved.cover
-        let surplus = max(0, content - coverSize - stack(s, volume: showsVolume))
-        let baseGaps = (Self.baseArtworkGap + Self.baseMetadataGap + Self.baseProgressGap
-            + (showsVolume ? Self.baseTransportGap : 0)) * s
+        let surplus = max(0, content - coverSize - stack(s))
+        let baseGaps = (Self.baseArtworkGap + Self.baseMetadataGap + Self.baseProgressGap) * s
         let gapGrowth = baseGaps > 0
             ? min(surplus * Self.gapSurplusShare, baseGaps * Self.maximumGapGrowth) / baseGaps : 0
         let gapScale = s * (1 + gapGrowth)
@@ -163,14 +144,11 @@ struct NowPlayingSplitColumnPlan: Equatable {
         self.metadataHeight = metadataHeight * s
         self.progressHeight = Self.baseProgressHeight * s
         self.transportHeight = Self.baseTransportHeight * s
-        self.volumeHeight = showsVolume ? Self.baseVolumeHeight * s : 0
         self.artworkGap = Self.baseArtworkGap * gapScale
         self.metadataGap = Self.baseMetadataGap * gapScale
         self.progressGap = Self.baseProgressGap * gapScale
-        self.transportGap = showsVolume ? Self.baseTransportGap * gapScale : 0
         self.topPadding = remaining * 0.5
         self.footerGap = Self.minimumFooterGap + remaining * 0.5
-        self.showsVolume = showsVolume
     }
 }
 
