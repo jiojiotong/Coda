@@ -65,6 +65,9 @@ struct AppleMusicLyricsColumn: View {
 #else
     private var centeredLyrics: Bool { false }
 #endif
+    private var stackAlignment: HorizontalAlignment {
+        centeredLyrics ? .center : .leading
+    }
     @Environment(\.nowPlayingFlushPanelEdges) private var flushPanelEdges
     @State private var activeIndex: Int?
     @State private var isUserScrolling = false
@@ -87,7 +90,7 @@ struct AppleMusicLyricsColumn: View {
             let fontSize = primaryFontSize(width: viewport.size.width)
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: centeredLyrics ? .center : .leading, spacing: 25 * fontSize / 36) {
+                    LazyVStack(alignment: stackAlignment, spacing: 25 * fontSize / 36) {
                         Color.clear.frame(height: viewport.size.height * anchor.y)
                         ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             AppleMusicLyricRow(
