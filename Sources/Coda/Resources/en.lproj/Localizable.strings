@@ -37,6 +37,7 @@
 "私人漫游中" = "Personal FM";
 "来自 %@" = "From %@";
 "音量" = "Volume";
+"按音量键调节，也可在控制中心调节" = "Adjust with the volume buttons or in Control Center";
 "未在播放" = "Not Playing";
 "正在播放" = "Now Playing";
 "即将播放" = "Up Next";
@@ -193,6 +194,10 @@
 "纯音乐，请欣赏" = "Instrumental — enjoy";
 "歌词加载中…" = "Loading lyrics…";
 "暂无歌词" = "No lyrics";
+"当前歌词：%@" = "Current lyrics: %@";
+"切换到歌词页" = "Switch to the lyrics page";
+"歌词加载失败" = "Failed to load lyrics";
+"重新加载" = "Reload";
 
 /* Login */
 "使用网易云音乐 App 扫码登录" = "Scan with the NetEase Cloud Music app to sign in";
