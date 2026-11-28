@@ -276,6 +276,15 @@ extension QishuiMusicAPI {
         } catch { web = .failure(error) }
         try Task.checkCancellation()
         guard isCurrentSession(account) else { throw CancellationError() }
+        // A1: the web path already has full-length audio — do not wait for
+        // the signed path. resolveStreams only returns full-length
+        // candidates (preview streams never enter the array; see
+        // playbackResources), so a web success means complete audio is in
+        // hand. The deferred signed?.cancel() stops the in-flight signer
+        // request on this early return.
+        if case .success(let webStreams) = web, !webStreams.isEmpty {
+            return webStreams
+        }
         if let signed {
             do {
                 let body = try await withTaskCancellationHandler {
