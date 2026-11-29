@@ -3,12 +3,15 @@ import Foundation
 /// The user's imported custom sources, as one unblock source. Each enabled
 /// script is tried in list order; within a script, the track's own platform
 /// goes first (with its own song ID), then NetEase, QQ Music and KuGou, whose
-/// song IDs Coda can find by search.
+/// song IDs Coda can find by search, and finally KuWo, whose song ID comes
+/// from the script's own search.
 struct CustomUnblockSource: UnblockSource {
     let id = AudioSourceID.custom
 
-    /// Platforms Coda can supply a song ID for, in fallback order.
-    static let searchablePlatforms = ["wy", "tx", "kg"]
+    /// Platforms Coda can supply a song ID for, in fallback order. kw is last:
+        /// its song ID comes from the script's own `search` action (see `musicInfo`),
+        /// not from Coda's platform APIs, so it only runs after wy/tx/kg miss.
+    static let searchablePlatforms = ["wy", "tx", "kg", "kw"]
     /// LX quality tokens from lowest to highest.
     static let tokenOrder = ["128k", "320k", "flac", "flac24bit"]
     /// Streams below this are previews or placeholders, not the track.
@@ -36,7 +39,7 @@ struct CustomUnblockSource: UnblockSource {
             for platform in Self.platforms(for: query.origin, declared: capabilities) {
                 try Task.checkCancellation()
                 do {
-                    guard let info = try await Self.musicInfo(platform: platform, query: query) else { continue }
+                    guard let info = try await Self.musicInfo(platform: platform, query: query, runtime: runtime) else { continue }
                     let token = Self.token(for: quality, declared: capabilities[platform] ?? [])
                     let address = try await runtime.musicURL(platform: platform, quality: token, musicInfo: info)
                     if let stream = await Self.stream(address, durationMS: query.durationMS) { return stream }
@@ -93,7 +96,7 @@ struct CustomUnblockSource: UnblockSource {
     // MARK: - Song IDs
 
     /// The LX `musicInfo` for one platform, or nil when Coda cannot find the song there.
-    static func musicInfo(platform: String, query: UnblockQuery) async throws -> [String: Any]? {
+    static func musicInfo(platform: String, query: UnblockQuery, runtime: LXScriptRuntime) async throws -> [String: Any]? {
         var info: [String: Any] = [
             "name": query.title,
             "singer": query.artists.joined(separator: "、"),
@@ -142,10 +145,106 @@ struct CustomUnblockSource: UnblockSource {
             info["hash"] = hash.uppercased()
             info["songmid"] = albumAudioID ?? hash.uppercased()
             info["albumAudioId"] = albumAudioID ?? ""
-        default:
+            case "kw":
+            // KuWo has no Coda-side song lookup: ask this script to search and
+                // take the song ID from the matched hit. A search failure is a
+            // clean miss (nil), never an error: kw is additive and must not
+            // turn a track that wy/tx/kg already miss into a resolve error.
+            let id = try? await KWSongLookup.shared.songID(for: query) {
+                let hits = try await runtime.search(platform: "kw", keyword: query.keyword)
+                if let id = Self.matchKW(query: query, in: hits) { return id }
+                // Some script backends match the whole keyword literally; the
+                // trailing artist can zero the results. Retry once with the
+                // bare title before giving up.
+                guard query.keyword != query.title else { return nil }
+                let retried = try await runtime.search(platform: "kw", keyword: query.title)
+                return Self.matchKW(query: query, in: retried)
+            }
+            guard let id else { return nil }
+            info["songmid"] = id
+            default:
             return nil
         }
         return info
+    }
+
+    /// The kw song ID of the best same-recording search hit, or nil.
+    /// Same gates as `AudioSourceTrackMatcher.score` — exact title (or
+    /// bracket-stripped title), duration within ±5 seconds, no version-marker
+    /// conflict — except the artist gate: the script's singer often carries an
+    /// alias in brackets (KuWo returns "菲菲公主（陆绮菲）" where Coda's query
+    /// artist is "陆绮菲"), so set containment is relaxed to substring
+    /// containment in either direction. Title + duration + version markers
+    /// still have to match, so this cannot pick a different recording.
+    private static func matchKW(query: UnblockQuery, in results: [[String: Any]]) -> String? {
+        var best: (id: String, score: Int)?
+        for result in results {
+            guard let id = kwSongID(from: result),
+                  let durationMS = milliseconds(fromInterval: result["interval"] as? String),
+            query.durationMS > 0, durationMS > 0,
+            abs(durationMS - query.durationMS) <= AudioSourceTrackMatcher.maximumDurationDifferenceMS
+            else { continue }
+            let title = result["name"] as? String ?? ""
+            let exactTitle = AudioSourceTrackMatcher.normalized(title) == AudioSourceTrackMatcher.normalized(query.title)
+            guard exactTitle || (!AudioSourceTrackMatcher.normalized(AudioSourceTrackMatcher.stripped(query.title)).isEmpty
+                                     && AudioSourceTrackMatcher.normalized(AudioSourceTrackMatcher.stripped(title)) == AudioSourceTrackMatcher.normalized(AudioSourceTrackMatcher.stripped(query.title)))
+            else { continue }
+            guard !hasKWVersionConflict(original: query.title, candidate: title) else { continue }
+            let expected = query.artists.map(AudioSourceTrackMatcher.normalized).filter { !$0.isEmpty }
+            guard let primary = expected.first else { return nil }
+            let singer = result["singer"] as? String ?? ""
+            let offered = singer.split(whereSeparator: { "/&、,，;；".contains($0) })
+                .map { AudioSourceTrackMatcher.normalized(String($0)) }
+            .filter { !$0.isEmpty }
+            guard offered.contains(where: { $0.contains(primary) || primary.contains($0) }) else { continue }
+            var score = 100 - abs(durationMS - query.durationMS) / 100
+            if exactTitle { score += 20 }
+            if !query.album.isEmpty, AudioSourceTrackMatcher.normalized(result["albumName"] as? String ?? "") == AudioSourceTrackMatcher.normalized(query.album) { score += 15 }
+            if Set(offered) == Set(expected) { score += 10 }
+            if best == nil || score > best!.score { best = (id, score) }
+        }
+        return best?.id
+    }
+
+    /// The kw song ID of one script-search hit. Reads the top-level fields
+    /// only (`songmid`, then `songId`, then `id`); the `meta` subtree is not
+    /// consulted. Rejects the script's synthetic placeholder IDs
+    /// (`kw_<timestamp>_<page>`, `mg_<timestamp>_<page>`): they are not real
+    /// song IDs and `musicUrl` cannot play them.
+    private static func kwSongID(from result: [String: Any]) -> String? {
+        if let id = result["songmid"] as? String, !id.isEmpty { return id }
+        if let id = result["songId"] as? String, !id.isEmpty { return id }
+        if let id = result["songId"] as? Int { return String(id) }
+        if let id = result["id"] as? String, !id.isEmpty,
+           !id.hasPrefix("kw_"), !id.hasPrefix("mg_") { return id }
+        if let id = result["id"] as? Int { return String(id) }
+        return nil
+    }
+
+    /// Parses a script-search `interval` ("mm:ss") to milliseconds.
+    /// Returns nil for "00:00", empty or malformed values: an unknown
+    /// duration cannot pass the same-recording gate.
+    private static func milliseconds(fromInterval value: String?) -> Int? {
+        guard let value else { return nil }
+        let parts = value.split(separator: ":")
+        guard parts.count == 2, let minutes = Int(parts[0]), let seconds = Int(parts[1]),
+              minutes >= 0, seconds >= 0, seconds < 60 else { return nil }
+        let total = minutes * 60 + seconds
+        guard total > 0 else { return nil }
+        return total * 1000
+    }
+
+    /// Same marker list as `AudioSourceTrackMatcher.versionMarkers`; keep the
+    /// two in sync. A different version (live / remix / 伴奏 / …) must not be
+    /// picked when the original has none, or vice versa.
+    private static let kwVersionMarkers = [
+        "live", "remix", "伴奏", "dj", "cover", "翻唱", "instrumental", "karaoke", "现场", "纯音乐"
+    ]
+
+    private static func hasKWVersionConflict(original: String, candidate: String) -> Bool {
+        let originalMarkers = Set(kwVersionMarkers.filter { AudioSourceTrackMatcher.normalized(original).contains($0) })
+        let candidateMarkers = Set(kwVersionMarkers.filter { AudioSourceTrackMatcher.normalized(candidate).contains($0) })
+        return originalMarkers != candidateMarkers
     }
 
     private static func interval(_ durationMS: Int) -> String {
@@ -210,5 +309,37 @@ struct CustomUnblockSource: UnblockSource {
             total = nil
         }
         return Probe(header: header, byteCount: total)
+    }
+}
+
+/// Finds the KuWo song ID of a track by asking one enabled script to search.
+/// Shared like NeteaseSongLookup so playback, tier switches and the quality
+/// menu search kw only once per track: the kw song ID (e.g. MUSIC_455702205)
+/// is the same on every script that carries the song, so the first script's
+/// search result serves all of them. Only the song ID is cached, never the
+/// playback address: kw addresses are time-limited signatures, fetched fresh.
+actor KWSongLookup {
+    static let shared = KWSongLookup()
+    private static let lifetime: TimeInterval = 10 * 60
+
+    private var entries: [UnblockQuery: (expiry: Date, task: Task<String?, Error>)] = [:]
+
+    func songID(for query: UnblockQuery, search: @Sendable () async throws -> String?) async throws -> String? {
+        let now = Date()
+        entries = entries.filter { $0.value.expiry > now }
+        let task: Task<String?, Error>
+        if let entry = entries[query] {
+            task = entry.task
+        } else {
+            task = Task { try await search() }
+            entries[query] = (now.addingTimeInterval(Self.lifetime), task)
+        }
+        do {
+            return try await task.value
+        } catch {
+            // Errors are transient; only a definite answer is remembered.
+            entries[query] = nil
+            throw error
+        }
     }
 }
