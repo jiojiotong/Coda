@@ -12,6 +12,7 @@ final class MusicAccountsPresentation: ObservableObject {
 
 struct MusicAccountsSection: View {
     @ObservedObject private var manager = MusicAccountManager.shared
+    @ObservedObject private var qishui = QishuiMusicAPI.shared
     @ObservedObject var presentation: MusicAccountsPresentation
 
     var body: some View {
@@ -67,6 +68,33 @@ struct MusicAccountsSection: View {
             do { try manager.rememberCurrent() } catch { presentation.errorMessage = error.localizedDescription }
             await manager.refreshMemberships()
         }
+        #if os(iOS)
+        // B2 probe: only when a Qishui account is saved. Read-only text plus
+        // refresh/copy actions; no playback or login state is changed here.
+        if manager.accounts.contains(where: { $0.provider == .qishui }) {
+            Section("汽水音乐诊断") {
+                Text(qishui.lastMembershipProbe?.displayText ?? "正在查询会员状态…")
+                    .font(.system(.caption, design: .monospaced))
+                Text(qishui.lastPlaybackProbe?.displayText ?? "还没有点播过汽水歌曲：点一首播不了的歌（如《第57次取消发送》），再回来看这里。")
+                    .font(.system(.caption, design: .monospaced))
+                Button {
+                    Task { await manager.refreshMemberships() }
+                } label: {
+                    actionLabel("刷新会员状态", systemImage: "arrow.clockwise")
+                }
+                .modifier(AccountActionStyle())
+                .disabled(manager.isSwitching)
+                Button {
+                    Platform.copyToPasteboard(string: qishuiProbeCopyText)
+                    ToastCenter.shared.show("诊断信息已复制到剪贴板")
+                } label: {
+                    actionLabel("复制诊断信息", systemImage: "doc.on.doc")
+                }
+                .modifier(AccountActionStyle())
+                .disabled(manager.isSwitching || (qishui.lastMembershipProbe == nil && qishui.lastPlaybackProbe == nil))
+            }
+        }
+        #endif
     }
     private func accountCard(_ item: MusicAccount) -> some View {
         let isCurrent = manager.currentID == item.id
@@ -198,6 +226,13 @@ struct MusicAccountsSection: View {
         do { try await action() } catch { presentation.errorMessage = error.localizedDescription }
     }
     private func membershipTitle(_ item: MusicAccount) -> String { manager.membershipTitle(for: item) }
+
+    /// B2: the two probe texts joined for copy/paste. Empty when nothing
+    /// has been probed yet.
+    private var qishuiProbeCopyText: String {
+        [qishui.lastMembershipProbe?.displayText, qishui.lastPlaybackProbe?.displayText]
+            .compactMap { $0 }.joined(separator: "\n\n")
+}
 }
 
 /// Whether the saved login still works on its platform: green valid, red expired,
