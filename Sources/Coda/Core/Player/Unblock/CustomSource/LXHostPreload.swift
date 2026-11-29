@@ -176,9 +176,22 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
     if (!requestHandler) return fail('The script did not register a request handler')
     try {
       Promise.resolve(requestHandler.call(globalThis.lx, { source, action, info })).then(result => {
-        if (action !== 'musicUrl') throw new Error('Unsupported action')
-        if (typeof result !== 'string' || result.length > 4096 || !/^https?:/i.test(result)) throw new Error('Invalid music URL')
-        send('reply', { id, ok: true, url: result })
+        if (action === 'musicUrl') {
+          if (typeof result !== 'string' || result.length > 4096 || !/^https?:/i.test(result)) throw new Error('Invalid music URL')
+          send('reply', { id, ok: true, url: result })
+        } else if (action === 'search) {
+          // Scripts answer search with a bare array, { list: [...] },
+          // { data: [...] }, or a single song object; normalize to a list.
+          const asArray = (value) => Array.isArray(value) ? value : null
+          const hasId = (value) => value && typeof value === 'object'
+            && ['songmid', 'songId', 'id'].some((key) => typeof value[key] === 'string' || typeof value[key] === 'number')
+          const single = hasId(result) ? [result] : null
+          const list = asArray(result) || asArray(result && result.list) || asArray(result && result.data) || single
+          if (!list) throw new Error('Invalid search result')
+          send('reply', { id, ok: true, list: list.slice(0, 10) })
+        } else {
+      throw new Error('Unsupported action')
+        }
       }).catch(fail)
     } catch (err) {
       fail(err)
