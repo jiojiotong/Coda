@@ -53,6 +53,9 @@ final class LXScriptRuntime: @unchecked Sendable {
     private var context: JSContext?
     private var initContinuation: CheckedContinuation<Capabilities, Error>?
     private var calls: [String: CheckedContinuation<String, Error>] = [:]
+    /// Pending `search` calls, keyed by the same call id as `calls`.
+    /// A call id lives in exactly one of the two dictionaries.
+    private var searchCalls: [String: CheckedContinuation<[[String: Any]], Error>] = [:]
     private var tasks: [String: URLSessionTask] = [:]
     private var isClosed = false
 
@@ -133,7 +136,37 @@ final class LXScriptRuntime: @unchecked Sendable {
         }
     }
 
-    /// Stops every request and releases the context.
+    /// Asks the script to search one platform. Mirrors `musicURL`: same call
+    /// id scheme, same `callTimeout`, same cancellation handling. The script
+    /// answers with a `list` of song dictionaries (`name`, `singer`,
+    /// `albumName`, `id`/`songmid`, `interval` "mm:ss"); the caller matches
+    /// them against the track, this method does no matching.
+    func search(platform: String, keyword: String, limit: Int = 5) async throws -> [[String: Any]] {
+        let id = UUID().uuidString
+        let payload: [String: Any] = [
+            "id": id, "source": platform, "action": "search",
+            "info": ["keyword": keyword, "limit": limit],
+        ]
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[[String: Any]], Error>) in
+                queue.async { [self] in
+                    guard context != nil, !isClosed else {
+                        continuation.resume(throwing: RuntimeError.notLoaded)
+                        return
+                    }
+                    searchCalls[id] = continuation
+                    callJS("call", payload)
+                    queue.asyncAfter(deadline: .now() + Self.callTimeout) { [weak self] in
+                        self?.finishSearch(id, .failure(RuntimeError.requestTimedOut))
+                    }
+                }
+            }
+        } onCancel: {
+            queue.async { [weak self] in self?.finishSearch(id, .failure(CancellationError())) }
+        }
+    }
+            
+        /// Stops every request and releases the context.
     func close() {
         queue.async { [self] in
             isClosed = true
@@ -141,6 +174,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             tasks.removeAll()
             finishInit(.failure(RuntimeError.notLoaded))
             for id in Array(calls.keys) { finishCall(id, .failure(RuntimeError.notLoaded)) }
+            for id in Array(searchCalls.keys) { finishSearch(id, .failure(RuntimeError.notLoaded)) }
             context = nil
         }
     }
@@ -156,6 +190,10 @@ final class LXScriptRuntime: @unchecked Sendable {
 
     private func finishCall(_ id: String, _ result: Result<String, Error>) {
         calls.removeValue(forKey: id)?.resume(with: result)
+    }
+
+    private func finishSearch(_ id: String, _ result: Result<[[String: Any]], Error>) {
+        searchCalls.removeValue(forKey: id)?.resume(with: result)
     }
 
     private func takeException(_ context: JSContext) -> String? {
@@ -237,8 +275,13 @@ final class LXScriptRuntime: @unchecked Sendable {
             guard let id = data["id"] as? String else { return }
             if data["ok"] as? Bool == true, let url = data["url"] as? String {
                 finishCall(id, .success(url))
+            } else if data["ok"] as? Bool == true, let list = data["list"] as? [[String: Any]] {
+                            finishSearch(id, .success(list))
             } else {
+                // A call id lives in exactly one of the two dictionaries, so
+                // finishing both is safe: only the matching one resumes.
                 finishCall(id, .failure(RuntimeError.script(data["error"] as? String ?? String(localized: "音源没有返回有效地址"))))
+                finishSearch(id, .failure(RuntimeError.script(data["error"] as? String ?? String(localized: "音源没有返回搜索结果"))))
             }
         case "request":
             perform(data)
