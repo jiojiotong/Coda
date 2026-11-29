@@ -432,7 +432,7 @@ final class QishuiMusicAPI: ObservableObject {
                                                                        !deny.contains(where: lower.contains) else { return nil }
                 return (key, String(QishuiMusicAPI.string(info[key]).prefix(80)))
             }
-        
+        }
 
                         var displayText: String {
                             var lines = ["汽水会员探针 \(checkedAt.formatted(.dateTime.year().month().day().hour().minute().second()))",
@@ -445,7 +445,7 @@ final class QishuiMusicAPI: ObservableObject {
                 lines += extraFields.map { "  \($0.key)：\($0.value)" }
                         }
             return lines.joined(separator: "\n")
-                        }                        }
+        }
     }
 
     /// B2: one playback attempt's two-path outcome, for the settings probe page.
@@ -481,7 +481,7 @@ final class QishuiMusicAPI: ObservableObject {
         }
 
         /// B2: records one `playbackStreams` attempt for the settings probe page.
-        func recordPlaybackProbe(_ probe: QishuiMembershipProbe) { lastPlaybackProbe = probe }
+        func recordPlaybackProbe(_ probe: QishuiPlaybackProbe) { lastPlaybackProbe = probe }
 
     func recommendedPlaylists(limit: Int) async throws -> [ProviderPlaylist] {
         let body = try await request(path: "/luna/discover/mix", payload: ["count": min(50, max(1, limit))])
