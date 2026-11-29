@@ -261,6 +261,13 @@ extension QishuiMusicAPI {
 
     private func playbackStreams(trackID: String) async throws -> [PlaybackResource] {
         let account = credentials
+        // B2 probe: per-path outcomes for the settings diagnostic page.
+        // Initial values describe "not attempted yet"; each path overwrites
+        // its own pair when it resolves, and every exit records the probe.
+        var signedOutcome = isLoggedIn ? "未完成" : "未登录"
+        var signedRange = "未取到"
+        var webOutcome = "未完成"
+        var webRange = "未取到"
         let signed = isLoggedIn ? Task {
             try await signedPCPost(path: Self.trackPath, payload: [
                 "track_id": trackID, "media_type": "track", "queue_type": "favorite_track_playlist", "scene_name": "library"
@@ -272,8 +279,14 @@ extension QishuiMusicAPI {
         do {
             let body = try await webTrack(trackID)
             fullDuration = Self.integer(Self.number(Self.track(in: body)["duration"]))
-            web = .success(try await resolveStreams(body, fallbackDuration: fullDuration))
-        } catch { web = .failure(error) }
+            webRange = Self.probeRangeText(track: Self.track(in: body), fullMS: fullDuration)
+            let streams = try await resolveStreams(body, fallbackDuration: fullDuration)
+            webOutcome = "成功（\(streams.count) 条流）"
+            web = .success(streams)
+        } catch {
+            webOutcome = "失败：\(Self.probeErrorText(error))"
+            web = .failure(error)
+        }
         try Task.checkCancellation()
         guard isCurrentSession(account) else { throw CancellationError() }
         // A1: the web path already has full-length audio — do not wait for
@@ -283,6 +296,8 @@ extension QishuiMusicAPI {
         // hand. The deferred signed?.cancel() stops the in-flight signer
         // request on this early return.
         if case .success(let webStreams) = web, !webStreams.isEmpty {
+            // B2: A1 early return — the signed path never resolved.
+            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: nil))
             return webStreams
         }
         if let signed {
@@ -293,14 +308,29 @@ extension QishuiMusicAPI {
                     signed.cancel()
                 }
                 try Task.checkCancellation()
+                signedRange = Self.probeRangeText(track: Self.track(in: body), fullMS: fullDuration)
                 let streams = try await resolveStreams(body, fallbackDuration: fullDuration)
+                signedOutcome = "成功（\(streams.count) 条流）"
                 guard isCurrentSession(account) else { throw CancellationError() }
+                // B2: signed path won; record before returning.
+                recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: nil))
                 return streams + ((try? web.get()) ?? [])
             } catch {
+                signedOutcome = "失败：\(Self.probeErrorText(error))"
                 try Task.checkCancellation()
                 guard isCurrentSession(account) else { throw CancellationError() }
-                if case .failure = web { throw error }
+                if case .failure = web {
+                    // B2: both paths failed; the signed error is what the caller sees.
+                    recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: Self.probeErrorText(error)))
+                    throw error
+                }
             }
+        }
+        // B2: signed path absent (guest) or failed with web succeeding.
+        if case .failure(let webError) = web {
+            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: Self.probeErrorText(webError)))
+        } else {
+            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: nil))
         }
         return try web.get()
     }
@@ -389,6 +419,26 @@ extension QishuiMusicAPI {
         let seo = body["seo_track"] as? [String: Any]
         return [body["track"], body["track_info"], seo?["track"]]
             .compactMap { $0 as? [String: Any] }.first { !$0.isEmpty } ?? [:]
+    }
+    
+    /// B2: one-line `playable_range` readout for the probe. Mirrors the
+    /// `restricted` test in `playbackResources` but never throws and never
+    /// changes what the caller does with the streams.
+    private static func probeRangeText(track: [String: Any], fullMS: Int) -> String {
+        let range = track["playable_range"] as? [String: Any] ?? [:]
+        guard !range.isEmpty else { return "无 playable_range" }
+        let start = integer(number(range["start"]))
+        let ms = integer(number(range["duration"]))
+        guard fullMS > 0 else { return "start=\(start) duration=\(ms)/全长未知" }
+        let restricted = start != 0 || (ms > 0 && ms < fullMS - 1000)
+        return "start=\(start) duration=\(ms)/全长\(fullMS)\(restricted ? "（仅试听）" : "（完整）")"
+    }
+    
+    /// B2: short error text for the probe. `QishuiError` carries the exact
+    /// Chinese strings the user sees (e.g. previewOnly); anything else falls
+    /// back to the system description.
+    private static func probeErrorText(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
     }
 
     private func resolveStreams(_ body: [String: Any], fallbackDuration: Int) async throws -> [PlaybackResource] {
