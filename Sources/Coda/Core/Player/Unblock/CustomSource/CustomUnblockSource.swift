@@ -168,22 +168,28 @@ struct CustomUnblockSource: UnblockSource {
         return info
     }
 
-    /// The kw song ID of the best same-recording search hit, or nil.
+        /// The kw song ID of the best same-recording search hit, or nil.
     /// Same gates as `AudioSourceTrackMatcher.score` — exact title (or
-    /// bracket-stripped title), duration within ±5 seconds, no version-marker
-    /// conflict — except the artist gate: the script's singer often carries an
-    /// alias in brackets (KuWo returns "菲菲公主（陆绮菲）" where Coda's query
-    /// artist is "陆绮菲"), so set containment is relaxed to substring
-    /// containment in either direction. Title + duration + version markers
-    /// still have to match, so this cannot pick a different recording.
+    /// bracket-stripped title), duration within ±5 seconds when the script
+    /// reports one, no version-marker conflict — except the artist gate:
+    /// the script's singer often carries an alias in brackets (KuWo returns
+    /// "菲菲公主（陆绮菲）" where Coda's query artist is "陆绮菲"), so set
+    /// containment is relaxed to substring containment in either direction.
+    /// Script search often reports no duration ("00:00"): an unknown
+    /// duration skips the duration gate instead of rejecting the hit.
+    /// Title + singer + version markers still have to match, so this cannot
+    /// pick a different recording.
     private static func matchKW(query: UnblockQuery, in results: [[String: Any]]) -> String? {
         var best: (id: String, score: Int)?
         for result in results {
-            guard let id = kwSongID(from: result),
-                  let durationMS = milliseconds(fromInterval: result["interval"] as? String),
-            query.durationMS > 0, durationMS > 0,
-            abs(durationMS - query.durationMS) <= AudioSourceTrackMatcher.maximumDurationDifferenceMS
-            else { continue }
+            guard let id = kwSongID(from: result) else { continue }
+            // Script search often reports no duration ("00:00"): an unknown
+            // duration skips the duration gate instead of rejecting the hit.
+            let durationMS = milliseconds(fromInterval: result["interval"] as? String)
+            if let durationMS, query.durationMS > 0,
+            abs(durationMS - query.durationMS) > AudioSourceTrackMatcher.maximumDurationDifferenceMS {
+                continue
+            }
             let title = result["name"] as? String ?? ""
             let exactTitle = AudioSourceTrackMatcher.normalized(title) == AudioSourceTrackMatcher.normalized(query.title)
             guard exactTitle || (!AudioSourceTrackMatcher.normalized(AudioSourceTrackMatcher.stripped(query.title)).isEmpty
@@ -197,7 +203,8 @@ struct CustomUnblockSource: UnblockSource {
                 .map { AudioSourceTrackMatcher.normalized(String($0)) }
             .filter { !$0.isEmpty }
             guard offered.contains(where: { $0.contains(primary) || primary.contains($0) }) else { continue }
-            var score = 100 - abs(durationMS - query.durationMS) / 100
+            var score = 100
+            if let durationMS, query.durationMS > 0 { score -= abs(durationMS - query.durationMS) / 100 }
             if exactTitle { score += 20 }
             if !query.album.isEmpty, AudioSourceTrackMatcher.normalized(result["albumName"] as? String ?? "") == AudioSourceTrackMatcher.normalized(query.album) { score += 15 }
             if Set(offered) == Set(expected) { score += 10 }
@@ -221,9 +228,9 @@ struct CustomUnblockSource: UnblockSource {
         return nil
     }
 
-    /// Parses a script-search `interval` ("mm:ss") to milliseconds.
-    /// Returns nil for "00:00", empty or malformed values: an unknown
-    /// duration cannot pass the same-recording gate.
+        /// Parses a script-search `interval` ("mm:ss") to milliseconds.
+    /// Returns nil for "00:00", empty or malformed values: nil means the
+    /// duration is unknown, and callers skip the duration gate for it.
     private static func milliseconds(fromInterval value: String?) -> Int? {
         guard let value else { return nil }
         let parts = value.split(separator: ":")
