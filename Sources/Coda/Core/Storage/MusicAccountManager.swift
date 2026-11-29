@@ -211,7 +211,11 @@ final class MusicAccountManager: ObservableObject {
                 auth.importCookies(item.credentials, nickname: item.nickname)
                 membership = try await auth.membershipStatus()
             case .qishui:
-                membership = try await QishuiMusicAPI.shared.membership(credentials: item.credentials)
+                // B2: probeMembership returns the same tier as membership()
+                // and also stores the raw /luna/pc/me fields on
+                // QishuiMusicAPI.shared for the settings probe page.
+                let probed = try await QishuiMusicAPI.shared.probeMembership(credentials: item.credentials)
+                membership = probed.membership
             case .kugou:
                 membership = try await KugouMusicAPI.shared.membershipStatus(credentials: item.credentials)
             case .bodian:
