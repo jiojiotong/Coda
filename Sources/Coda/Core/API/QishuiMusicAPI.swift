@@ -400,7 +400,7 @@ final class QishuiMusicAPI: ObservableObject {
         guard Self.string(info["id"]) == credentials["userid"] else { throw QishuiError.expiredLogin }
         return Self.membership(info)
     }
-    static func membership(_ info: [String: Any]) -> MusicMembership {
+    nonisolated static func membership(_ info: [String: Any]) -> MusicMembership {
         guard let value = info["is_vip"] else { return .unknown }
         switch string(value).lowercased() {
         case "true", "1": return .qishuiVIP
@@ -1062,7 +1062,7 @@ final class QishuiMusicAPI: ObservableObject {
         let entity = resource["entity"] as? [String: Any] ?? resource
         return (entity["track_wrapper"] as? [String: Any])?["track"] as? [String: Any] ?? entity["track"] as? [String: Any]
     }
-    static func string(_ value: Any?) -> String { value as? String ?? (value as? NSNumber)?.stringValue ?? "" }
+    nonisolated static func string(_ value: Any?) -> String { value as? String ?? (value as? NSNumber)?.stringValue ?? "" }
     static func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? Double(value as? String ?? "") ?? 0 }
     static func boolean(_ value: Any?) -> Bool { ["1", "true"].contains(string(value).lowercased()) }
     static func imageURL(_ value: Any?) -> String {
