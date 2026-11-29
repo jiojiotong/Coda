@@ -179,7 +179,7 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
         if (action === 'musicUrl') {
           if (typeof result !== 'string' || result.length > 4096 || !/^https?:/i.test(result)) throw new Error('Invalid music URL')
           send('reply', { id, ok: true, url: result })
-        } else if (action === 'search) {
+        } else if (action === 'search') {
           // Scripts answer search with a bare array, { list: [...] },
           // { data: [...] }, or a single song object; normalize to a list.
           const asArray = (value) => Array.isArray(value) ? value : null
@@ -190,7 +190,7 @@ globalThis.__coda_setup__ = (key, scriptInfo) => {
           if (!list) throw new Error('Invalid search result')
           send('reply', { id, ok: true, list: list.slice(0, 10) })
         } else {
-      throw new Error('Unsupported action')
+          throw new Error('Unsupported action')
         }
       }).catch(fail)
     } catch (err) {
