@@ -168,7 +168,7 @@ struct CustomUnblockSource: UnblockSource {
         return info
     }
 
-        /// The kw song ID of the best same-recording search hit, or nil.
+    /// The kw song ID of the best same-recording search hit, or nil.
     /// Same gates as `AudioSourceTrackMatcher.score` — exact title (or
     /// bracket-stripped title), duration within ±5 seconds when the script
     /// reports one, no version-marker conflict — except the artist gate:
@@ -228,7 +228,7 @@ struct CustomUnblockSource: UnblockSource {
         return nil
     }
 
-        /// Parses a script-search `interval` ("mm:ss") to milliseconds.
+    /// Parses a script-search `interval` ("mm:ss") to milliseconds.
     /// Returns nil for "00:00", empty or malformed values: nil means the
     /// duration is unknown, and callers skip the duration gate for it.
     private static func milliseconds(fromInterval value: String?) -> Int? {
