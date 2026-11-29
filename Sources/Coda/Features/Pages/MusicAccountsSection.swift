@@ -75,7 +75,7 @@ struct MusicAccountsSection: View {
             Section("汽水音乐诊断") {
                 Text(qishui.lastMembershipProbe?.displayText ?? "正在查询会员状态…")
                     .font(.system(.caption, design: .monospaced))
-                Text(qishui.lastPlaybackProbe?.displayText ?? "还没有点播过汽水歌曲：点一首播不了的歌（如《第57次取消发送》），再回来看这里。")
+                Text(qishui.lastPlaybackProbe?.displayText ?? "还没有点播过汽水歌曲：点一首播不了的歌（如《第 57 次取消发送》），再回来看这里。")
                     .font(.system(.caption, design: .monospaced))
                 Button {
                     Task { await manager.refreshMemberships() }
