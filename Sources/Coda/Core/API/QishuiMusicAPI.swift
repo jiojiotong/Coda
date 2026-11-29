@@ -61,6 +61,10 @@ final class QishuiMusicAPI: ObservableObject {
     private let usesSignedPassport: Bool
     private let diagnostics: Bool
     private var diagnosticEvents: [[String: Any]] = []
+    /// B2 probe state, shown read-only in Settings → 账号管理 → 汽水音乐诊断.
+    /// In-memory only: never written to disk, never sent anywhere.
+    @Published private(set) var lastMembershipProbe: QishuiMembershipProbe?
+    @Published private(set) var lastPlaybackProbe: QishuiPlaybackProbe?
     typealias VerificationHandler = ([String: Any]) async throws -> Void
     private let verificationHandler: VerificationHandler?
     @Published private(set) var verificationWebView: WKWebView?
@@ -404,6 +408,80 @@ final class QishuiMusicAPI: ObservableObject {
         default: return .unknown
         }
     }
+
+        /// B2: raw membership fields from `/luna/pc/me`, for the settings probe page.
+    /// Only keys whose lowercased name matches the allow-list are kept, and
+    /// keys naming tokens, sessions, cookies, user ids, devices or signatures
+    /// are dropped even if they match. No credential is ever stored here.
+    struct QishuiMembershipProbe: Sendable {
+        let isVIPRaw: String
+        let membership: MusicMembership
+        let checkedAt: Date
+        let extraFields: [(key: String, value: String)]
+
+                init(info: [String: Any], checkedAt: Date) {
+                    let raw = info["is_vip"]
+                    isVIPRaw = raw == nil ? "缺字段" : QishuiMusicAPI.string(raw)
+                    membership = QishuiMusicAPI.membership(info)
+                    self.checkedAt = checkedAt
+                    let allow = ["vip", "member", "expire", "expiry", "free", "privilege", "svip", "remain", "deadline", "level"]
+                    let deny = ["token", "session", "cookie", "userid", "user_id", "device", "sign"]
+                    extraFields = info.keys.sorted().compactMap { key in
+                                                                 let lower = key.lowercased()
+                                                                 guard lower != "is_vip", allow.contains(where: lower.contains),
+                                                                       !deny.contains(where: lower.contains) else { return nil }
+                return (key, String(QishuiMusicAPI.string(info[key]).prefix(80)))
+            }
+        
+
+                        var displayText: String {
+                            var lines = ["汽水会员探针 \(checkedAt.formatted(.dateTime.year().month().day().hour().minute().second()))",
+                         "is_vip 原值：\(isVIPRaw)",
+                         "会员判定：\(membership.rawValue)"]
+            if extraFields.isEmpty {
+                lines.append("其它会员相关字段：无（接口未返回 vip/expire/free 相关字段）")
+            } else {
+                lines.append("其它会员相关字段：")
+                lines += extraFields.map { "  \($0.key)：\($0.value)" }
+                        }
+            return lines.joined(separator: "\n")
+                        }                        }
+    }
+
+    /// B2: one playback attempt's two-path outcome, for the settings probe page.
+    struct QishuiPlaybackProbe: Sendable {
+        let trackID: String
+        let at: Date
+        let signed: String
+        let signedRange: String
+        let web: String
+        let webRange: String
+        let finalError: String?
+
+                var displayText: String {
+            ["上次点播探针 \(at.formatted(.dateTime.year().month().day().hour().minute().second())))",
+             "trackID：\(trackID)",
+             "签名路：\(signed)",
+             "签名路 playable_range：\(signedRange)",
+             "web 路：\(web)",
+             "web 路 playable_range：\(webRange)",
+             "最终错误：\(finalError ?? "无（已返回音频流）")"].joined(separator: "\n")
+                }
+    }
+
+        /// B2: like `membership(credentials:)` but also keeps the raw
+        /// `/luna/pc/me` fields the probe page shows. Callers that need only the
+        /// tier should keep using `membership(credentials:)`.
+        func probeMembership(credentials: [String: String]) async throws -> (membership: MusicMembership, probe: QishuiMembershipProbe) {
+            let info = try await profile(credentials: credentials)
+            guard Self.string(info["id"]) == credentials["userid"] else { throw QishuiError.expiredLogin }
+            let probe = QishuiMembershipProbe(info: info, checkedAt: now())
+            lastMembershipProbe = probe
+            return (Self.membership(info), probe)
+        }
+
+        /// B2: records one `playbackStreams` attempt for the settings probe page.
+        func recordPlaybackProbe(_ probe: QishuiMembershipProbe) { lastPlaybackProbe = probe }
 
     func recommendedPlaylists(limit: Int) async throws -> [ProviderPlaylist] {
         let body = try await request(path: "/luna/discover/mix", payload: ["count": min(50, max(1, limit))])
