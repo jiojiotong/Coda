@@ -324,7 +324,7 @@ actor KWSongLookup {
 
     private var entries: [UnblockQuery: (expiry: Date, task: Task<String?, Error>)] = [:]
 
-    func songID(for query: UnblockQuery, search: @Sendable () async throws -> String?) async throws -> String? {
+    func songID(for query: UnblockQuery, search: @escaping @Sendable () async throws -> String?) async throws -> String? {
         let now = Date()
         entries = entries.filter { $0.value.expiry > now }
         let task: Task<String?, Error>
