@@ -486,6 +486,11 @@ final class QishuiMusicAPI: ObservableObject {
 
         /// B2: records one `playbackStreams` attempt for the settings probe page.
         func recordPlaybackProbe(_ probe: QishuiPlaybackProbe) { lastPlaybackProbe = probe }
+            /// Clears both probe records shown on the settings diagnostic page.
+        func clearProbes() {
+                        lastMembershipProbe = nil
+                        lastPlaybackProbe = nil
+        }
 
     func recommendedPlaylists(limit: Int) async throws -> [ProviderPlaylist] {
         let body = try await request(path: "/luna/discover/mix", payload: ["count": min(50, max(1, limit))])
