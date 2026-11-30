@@ -324,14 +324,6 @@ extension QishuiMusicAPI {
             }
         } catch {
             if error is CancellationError { throw error }
-            if let qishuiError = error as? QishuiError {
-                switch qishuiError {
-                case .signerFailed, .expiredLogin:
-                    throw error
-                default:
-                    break
-                }
-            }
             mediaV2Outcome = "失败：\(Self.probeErrorText(error))"
             try Task.checkCancellation()
             guard isCurrentSession(account) else { throw CancellationError() }
@@ -547,7 +539,7 @@ extension QishuiMusicAPI {
     try Task.checkCancellation()
     guard isCurrentSession(account) else { throw CancellationError() }
     guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
-        !data.isEmpty else { throw QishuiError.signerFailed }
+        !data.isEmpty else { throw QishuiError.unavailable }
     guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw QishuiError.invalidResponse }
     try Self.validate(body)
     return body
