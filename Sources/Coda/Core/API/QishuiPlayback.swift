@@ -218,10 +218,8 @@ extension QishuiMusicAPI {
         } else {
             candidates = matching
         }
-        var best: PlaybackResource?
         var aboveLimit: PlaybackResource?
         for stream in candidates {
-            if let best, stream.potentialRank < best.rank { break }
             do {
                 let prepared = try await prepare(stream, trackID: trackID)
                 try Task.checkCancellation()
@@ -231,17 +229,18 @@ extension QishuiMusicAPI {
                     if aboveLimit.map({ prepared.rank < $0.rank }) ?? true { aboveLimit = prepared }
                     continue
                 }
-                if best.map({ ($0.rank, $0.bitrate ?? 0, $0.size) < (prepared.rank, prepared.bitrate ?? 0, prepared.size) }) ?? true {
-                    best = prepared
-                }
-                if prepared.rank >= stream.potentialRank { break }
+                // B7: one song, one download. Candidates are best-first by
+                // header-verified tier, so the first file within the limit is
+                // the best available; preparing further tiers only stacks
+                // whole-file copies of the same song in the cache.
+                return prepared
             } catch {
                 try Task.checkCancellation()
                 guard isCurrentSession(account) else { throw CancellationError() }
                 lastError = error
             }
         }
-        if let result = best ?? aboveLimit { return result }
+        if let result = aboveLimit { return result }
         throw lastError
     }
 
