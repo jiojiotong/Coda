@@ -470,6 +470,13 @@ extension QishuiMusicAPI {
         return generated
     }()
     let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+    let deviceModel: String = {
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        return withUnsafePointer(to: &systemInfo.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+    }()
     let query = [
         "aid": "8478",
         "app_name": "luna",
@@ -484,7 +491,7 @@ extension QishuiMusicAPI {
         "cdid": deviceID,
         "device_id": deviceID,
         "resolution": "",
-        "device_model": Foundation.Host.current().localizedName ?? "",
+        "device_model": deviceModel,
         "os_version": "\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)",
         "language": String(Locale.preferredLanguages.first?.prefix(2) ?? "zh"),
         "tz_name": TimeZone.current.identifier
