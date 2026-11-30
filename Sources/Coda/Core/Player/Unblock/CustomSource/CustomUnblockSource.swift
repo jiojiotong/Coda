@@ -42,7 +42,7 @@ struct CustomUnblockSource: UnblockSource {
                     guard let info = try await Self.musicInfo(platform: platform, query: query, runtime: runtime) else { continue }
                     let token = Self.token(for: quality, declared: capabilities[platform] ?? [])
                     let address = try await runtime.musicURL(platform: platform, quality: token, musicInfo: info)
-                    if let stream = await Self.stream(address, durationMS: query.durationMS) { return stream }
+                    if let stream = await Self.stream(address, durationMS: query.durationMS, quality: quality) { return stream }
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
@@ -307,12 +307,16 @@ struct CustomUnblockSource: UnblockSource {
     /// Reads the first bytes of the address to learn its format and size, and
     /// drops previews: a short file over a full-length track reads as a very
     /// low bitrate. Servers that refuse the probe still get to play.
-    static func stream(_ address: String, durationMS: Int) async -> UnblockStream? {
+    static func stream(_ address: String, durationMS: Int, quality: AudioQuality) async -> UnblockStream? {
         guard let url = URL(string: address) else { return nil }
         guard let probe = await probe(url) else { return UnblockStream(url: url, quality: nil) }
         let seconds = Double(durationMS) / 1000
         let bitrate = AudioQualityOption.estimatedBitrate(byteCount: probe.byteCount, durationSeconds: seconds)
         if let bitrate, bitrate < minimumBitrate { return nil }
+        // A source that ignores the requested tier (it always serves FLAC)
+        // wastes data on a low-tier request: a 128k ask must not come back
+        // as a 22 MB FLAC. Skip it so the resolver tries the next source.
+        if quality == .standard, let bitrate, bitrate > 512_000 { return nil }
         let served = AudioQualityCheck.flacTier(header: probe.header)
             ?? AudioQualityCheck.lossyTier(bitrate: bitrate.map { $0 * 0.95 })
         let title = served.map {
