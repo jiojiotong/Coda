@@ -552,11 +552,9 @@ extension QishuiMusicAPI {
     /// the probe has its URLs redacted.
     private func mediaV2Streams(trackID: String) async throws -> (streams: [PlaybackResource], outcome: String, range: String) {
         let body = try await signedAppRequest(path: Self.mediaV2Path, payload: [
-            "media": [["id": trackID, "type": "TRACK", "track_param": ["limited_free_param": NSNull()]]],
-            "scene": "LOAD_COMPLETE_ENTITY_WHEN_PLAYER_PLAY",
-            "scene_name": "library",
-            "queue_type": "favorite_track_playlist",
-            "limited_free_scene": NSNull()
+            "media": [["id": trackID, "type": "track", "track_param": ["limited_free_param": [String: Any]()]]],
+            "scene": "load_complete_entity_when_player_play",
+            "queue_type": "search_one_track",
         ])
         let topMedia = body["media"] as? [[String: Any]]
         let dataMedia = (body["data"] as? [String: Any])?["media"] as? [[String: Any]]
