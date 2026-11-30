@@ -456,6 +456,8 @@ final class QishuiMusicAPI: ObservableObject {
         let signedRange: String
         let web: String
         let webRange: String
+            let mediaV2: String
+        let mediaV2Range: String
         let finalError: String?
 
                 var displayText: String {
@@ -465,7 +467,9 @@ final class QishuiMusicAPI: ObservableObject {
              "签名路 playable_range：\(signedRange)",
              "web 路：\(web)",
              "web 路 playable_range：\(webRange)",
-             "最终错误：\(finalError ?? "无（已返回音频流）")"].joined(separator: "\n")
+             "最终错误：\(finalError ?? "无（已返回音频流）")",
+                "media_v2 路：\(mediaV2)",
+                "media_v2 limitedFreeInfo：\(mediaV2Range)"].joined(separator: "\n")
                 }
     }
 
