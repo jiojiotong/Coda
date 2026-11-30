@@ -47,6 +47,12 @@ final class LXScriptRuntime: @unchecked Sendable {
     let name: String
     var onUpdateNotice: (@Sendable (UpdateNotice) -> Void)?
 
+    /// Platform code → the action names the script declares for it
+    /// (`musicUrl`, `search` / `musicSearch`, …), from the `inited` event.
+    /// Unlike `Capabilities`, this also keeps platforms that declare no
+    /// `musicUrl`, so the health check can tell whether a source can search.
+    private(set) var declaredActions: [String: [String]] = [:]
+
     private let queue = DispatchQueue(label: "wow.caicai.coda.custom-source")
     private let session: URLSession
     private let key = UUID().uuidString
@@ -175,6 +181,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             finishInit(.failure(RuntimeError.notLoaded))
             for id in Array(calls.keys) { finishCall(id, .failure(RuntimeError.notLoaded)) }
             for id in Array(searchCalls.keys) { finishSearch(id, .failure(RuntimeError.notLoaded)) }
+                     declaredActions = [:]
             context = nil
         }
     }
@@ -265,11 +272,15 @@ final class LXScriptRuntime: @unchecked Sendable {
         case "inited":
             let sources = data["sources"] as? [String: Any] ?? [:]
             var capabilities: Capabilities = [:]
+            var actionsByPlatform: [String: [String]] = [:]
             for (platform, value) in sources {
-                guard let value = value as? [String: Any],
-                      (value["actions"] as? [String] ?? []).contains("musicUrl") else { continue }
+                guard let value = value as? [String: Any] else { continue }
+                let actions = value["actions"] as? [String] ?? []
+                actionsByPlatform[platform] = actions
+                guard actions.contains("musicUrl") else { continue }
                 capabilities[platform] = value["qualitys"] as? [String] ?? []
             }
+            self.declaredActions = actionsByPlatform
             finishInit(.success(capabilities))
         case "reply":
             guard let id = data["id"] as? String else { return }
