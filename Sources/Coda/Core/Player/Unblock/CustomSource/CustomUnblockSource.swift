@@ -156,9 +156,20 @@ struct CustomUnblockSource: UnblockSource {
                 // Some script backends match the whole keyword literally; the
                 // trailing artist can zero the results. Retry once with the
                 // bare title before giving up.
-                guard query.keyword != query.title else { return nil }
-                let retried = try await runtime.search(platform: "kw", keyword: query.title)
-                return Self.matchKW(query: query, in: retried)
+                if query.keyword != query.title {
+                    let retried = try await runtime.search(platform: "kw", keyword: query.title)
+                    if let id = Self.matchKW(query: query, in: retried) { return id }
+                }
+                // A version-marked track (DJ版/remix) ranks below the original
+                // in the backend, so the plain title search never returns it,
+                // and the bracketed title matches nothing literally. Retry
+                // once with the version word as its own keyword
+                // ("第57次取消发送 DJ") before giving up.
+                if let versionKeyword = Self.versionSearchKeyword(for: query.title) {
+                    let versioned = try await runtime.search(platform: "kw", keyword: versionKeyword)
+                    return Self.matchKW(query: query, in: versioned)
+                }
+                return nil
             }
             guard let id else { return nil }
             info["songmid"] = id
@@ -197,12 +208,22 @@ struct CustomUnblockSource: UnblockSource {
             else { continue }
             guard !hasKWVersionConflict(original: query.title, candidate: title) else { continue }
             let expected = query.artists.map(AudioSourceTrackMatcher.normalized).filter { !$0.isEmpty }
-            guard let primary = expected.first else { return nil }
             let singer = result["singer"] as? String ?? ""
             let offered = singer.split(whereSeparator: { "/&、,，;；".contains($0) })
                 .map { AudioSourceTrackMatcher.normalized(String($0)) }
-            .filter { !$0.isEmpty }
-            guard offered.contains(where: { $0.contains(primary) || primary.contains($0) }) else { continue }
+                .filter { !$0.isEmpty }
+            // A DJ/remix version's performer is the remixer, not the
+            // original artist (a DJ版 by 承桓 is remixed by Zyboy忠宇 /
+            // DJ阿智 on KuWo), so when both sides carry the same dj/remix
+            // marker the version itself is the identity and the singer
+            // gate is skipped. The title gate above and the
+            // version-marker gate still have to match.
+            let versionMarkers = Set(kwVersionMarkers.filter { AudioSourceTrackMatcher.normalized(query.title).contains($0) })
+            let isRemixVersion = versionMarkers.contains("dj") || versionMarkers.contains("remix")
+            if !isRemixVersion {
+                guard let primary = expected.first else { return nil }
+                guard offered.contains(where: { $0.contains(primary) || primary.contains($0) }) else { continue }
+            }
             var score = 100
             if let durationMS, query.durationMS > 0 { score -= abs(durationMS - query.durationMS) / 100 }
             if exactTitle { score += 20 }
@@ -252,6 +273,20 @@ struct CustomUnblockSource: UnblockSource {
         let originalMarkers = Set(kwVersionMarkers.filter { AudioSourceTrackMatcher.normalized(original).contains($0) })
         let candidateMarkers = Set(kwVersionMarkers.filter { AudioSourceTrackMatcher.normalized(candidate).contains($0) })
         return originalMarkers != candidateMarkers
+    }
+
+    /// The search keyword for a version-marked track: the bracket-stripped
+    /// title plus the version word ("第57次取消发送 DJ"). Only for dj/remix
+    /// markers, whose versions the backend ranks below the original and
+    /// whose bracketed title matches nothing literally. Returns nil when
+    /// the title carries no dj/remix marker.
+    private static func versionSearchKeyword(for title: String) -> String? {
+        let base = AudioSourceTrackMatcher.stripped(title)
+        guard !AudioSourceTrackMatcher.normalized(base).isEmpty else { return nil }
+        let normalizedTitle = AudioSourceTrackMatcher.normalized(title)
+        if normalizedTitle.contains("dj") { return base + " DJ" }
+        if normalizedTitle.contains("remix") { return base + " remix" }
+        return nil
     }
 
     private static func interval(_ durationMS: Int) -> String {
