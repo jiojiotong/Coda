@@ -239,7 +239,7 @@ struct CustomUnblockSource: UnblockSource {
     /// consulted. Rejects the script's synthetic placeholder IDs
     /// (`kw_<timestamp>_<page>`, `mg_<timestamp>_<page>`): they are not real
     /// song IDs and `musicUrl` cannot play them.
-    private static func kwSongID(from result: [String: Any]) -> String? {
+    static func kwSongID(from result: [String: Any]) -> String? {
         if let id = result["songmid"] as? String, !id.isEmpty { return id }
         if let id = result["songId"] as? String, !id.isEmpty { return id }
         if let id = result["songId"] as? Int { return String(id) }
@@ -252,7 +252,7 @@ struct CustomUnblockSource: UnblockSource {
     /// Parses a script-search `interval` ("mm:ss") to milliseconds.
     /// Returns nil for "00:00", empty or malformed values: nil means the
     /// duration is unknown, and callers skip the duration gate for it.
-    private static func milliseconds(fromInterval value: String?) -> Int? {
+    static func milliseconds(fromInterval value: String?) -> Int? {
         guard let value else { return nil }
         let parts = value.split(separator: ":")
         guard parts.count == 2, let minutes = Int(parts[0]), let seconds = Int(parts[1]),
@@ -289,7 +289,7 @@ struct CustomUnblockSource: UnblockSource {
         return nil
     }
 
-    private static func interval(_ durationMS: Int) -> String {
+    static func interval(_ durationMS: Int) -> String {
         let seconds = max(0, durationMS / 1000)
         return String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
@@ -355,6 +355,79 @@ struct CustomUnblockSource: UnblockSource {
             total = nil
         }
         return Probe(header: header, byteCount: total)
+    }
+
+    /// Strict version of `probe(_:)` for the source health check: a probe
+    /// failure is a verdict here, not a reason to play anyway. Returns the
+    /// first matching outcome, in the order below. `durationMS <= 0` means
+    /// the duration is unknown (the script reported "00:00"), and the
+    /// placeholder gate falls back to an absolute byte floor.
+    static func probeURL(_ address: String, durationMS: Int) async -> URLProbeOutcome {
+        guard let url = URL(string: address),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return .invalidURL }
+        var request = URLRequest(url: url, timeoutInterval: 6)
+        request.setValue("bytes=0-41", forHTTPHeaderField: "Range")
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await probeSession.bytes(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            return .timeout
+        } catch {
+            return .network(SourceHealthCheck.oneLine(error.localizedDescription))
+        }
+        guard let http = response as? HTTPURLResponse else {
+            return .network(URLError(.badServerResponse).localizedDescription)
+        }
+        guard (200...299).contains(http.statusCode) else { return .deadHTTP(status: http.statusCode) }
+        // Content-type gate: the MIME type first, the URL suffix when the
+        // server sends none. The label prefers the suffix (".ogg") so the
+        // row can name the format.
+        let mimeType = http.mimeType?.lowercased()
+        let suffix = url.pathExtension.lowercased()
+        if ["ogg", "opus", "ogv", "webm"].contains(suffix) {
+            return .notAudio(contentType: ".\(suffix)")
+        }
+        if let mimeType, mimeType == "audio/ogg" || mimeType == "audio/opus" || mimeType.hasPrefix("video/") {
+            return .notAudio(contentType: mimeType)
+        }
+        // Read the first bytes, like probe(_:) does; a failure here is a
+        // timeout or a network error, not a bad address.
+        do {
+            var count = 0
+            for try await _ in bytes {
+                count += 1
+                if count == 42 { break }
+            }
+        } catch let error as URLError where error.code == .timedOut {
+            return .timeout
+        } catch {
+            return .network(SourceHealthCheck.oneLine(error.localizedDescription))
+        }
+        // Placeholder gate: a short file over a full-length track reads as a
+        // very low bitrate (the 181 KB voice clip for a 4-minute song is
+        // ~6 kbps). Total size comes from Content-Range (206) or
+        // Content-Length (200), same as probe(_:); unknown size skips the gate.
+        let total: Double?
+        if http.statusCode == 206,
+           let range = http.value(forHTTPHeaderField: "Content-Range"),
+           let size = range.split(separator: "/").last.flatMap({ Double($0) }) {
+            total = size
+        } else if http.statusCode == 200, http.expectedContentLength > 0 {
+            total = Double(http.expectedContentLength)
+        } else {
+            total = nil
+        }
+        if let total {
+            if durationMS > 0 {
+                let seconds = Double(durationMS) / 1000
+                if seconds > 0, total * 8 / seconds < minimumBitrate { return .placeholder }
+            } else if total < Double(SourceHealthCheck.placeholderByteFloor) {
+                return .placeholder
+            }
+        }
+        return .playable(byteCount: total, contentType: http.mimeType)
     }
 }
 
