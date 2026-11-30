@@ -16,7 +16,8 @@ extension QishuiMusicAPI {
     private static let signerURL = URL(string: "http://103.236.75.83:8899/sign")!
     private static let signerToken = "b356ad402bc31ee9e5a99cfdbf41eaa39961a562251c3359"
     private static let trackPath = "/luna/pc/track_v2"
-
+    private static let mediaV2Path = "/luna/media_v2"
+    
     struct PlaybackResource: Sendable {
         let url: String
         let durationMS: Int
@@ -268,12 +269,17 @@ extension QishuiMusicAPI {
         var signedRange = "未取到"
         var webOutcome = "未完成"
         var webRange = "未取到"
-        let signed = isLoggedIn ? Task {
+    var mediaV2Outcome = isLoggedIn ? "未完成" : "未登录"
+    var mediaV2Range = "未取到"
+        let mediaV2 = isLoggedIn ? Task {
+        try await mediaV2Streams(trackID: trackID)
+    } : nil
+    let signed = isLoggedIn ? Task {
             try await signedPCPost(path: Self.trackPath, payload: [
                 "track_id": trackID, "media_type": "track", "queue_type": "favorite_track_playlist", "scene_name": "library"
             ])
         } : nil
-        defer { signed?.cancel() }
+        defer { signed?.cancel(); mediaV2?.cancel() }
         let web: Result<[PlaybackResource], Error>
         var fullDuration = 0
         do {
@@ -297,10 +303,41 @@ extension QishuiMusicAPI {
         // request on this early return.
         if case .success(let webStreams) = web, !webStreams.isEmpty {
             // B2: A1 early return — the signed path never resolved.
-            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: nil))
+            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, mediaV2: mediaV2Outcome, mediaV2Range: mediaV2Range, finalError: nil))
             return webStreams
         }
-        if let signed {
+        // B5: try the app `media_v2` path before the signed PC path. It can
+    // serve full-length audio for free (limited-free) tracks; only its
+    // signer, login and cancellation failures escape, the rest fall through.
+    if let mediaV2 {
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await mediaV2.value
+            } onCancel: {
+                mediaV2.cancel()
+            }
+            mediaV2Outcome = result.outcome
+            mediaV2Range = result.range
+            if !result.streams.isEmpty {
+                recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, mediaV2: mediaV2Outcome, mediaV2Range: mediaV2Range, finalError: nil))
+                return result.streams + ((try? web.get()) ?? [])
+            }
+        } catch {
+            if error is CancellationError { throw error }
+            if let qishuiError = error as? QishuiError {
+                switch qishuiError {
+                case .signerFailed, .expiredLogin:
+                    throw error
+                default:
+                    break
+                }
+            }
+            mediaV2Outcome = "失败：\(Self.probeErrorText(error))"
+            try Task.checkCancellation()
+            guard isCurrentSession(account) else { throw CancellationError() }
+        }
+    }
+    if let signed {
             do {
                 let body = try await withTaskCancellationHandler {
                     try await signed.value
@@ -313,7 +350,7 @@ extension QishuiMusicAPI {
                 signedOutcome = "成功（\(streams.count) 条流）"
                 guard isCurrentSession(account) else { throw CancellationError() }
                 // B2: signed path won; record before returning.
-                recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: nil))
+                recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, mediaV2: mediaV2Outcome, mediaV2Range: mediaV2Range, finalError: nil))
                 return streams + ((try? web.get()) ?? [])
             } catch {
                 signedOutcome = "失败：\(Self.probeErrorText(error))"
@@ -321,16 +358,16 @@ extension QishuiMusicAPI {
                 guard isCurrentSession(account) else { throw CancellationError() }
                 if case .failure = web {
                     // B2: both paths failed; the signed error is what the caller sees.
-                    recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: Self.probeErrorText(error)))
+                    recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, mediaV2: mediaV2Outcome, mediaV2Range: mediaV2Range, finalError: Self.probeErrorText(error)))
                     throw error
                 }
             }
         }
         // B2: signed path absent (guest) or failed with web succeeding.
         if case .failure(let webError) = web {
-            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: Self.probeErrorText(webError)))
+            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, mediaV2: mediaV2Outcome, mediaV2Range: mediaV2Range, finalError: Self.probeErrorText(webError)))
         } else {
-            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, finalError: nil))
+            recordPlaybackProbe(QishuiPlaybackProbe(trackID: trackID, at: now(), signed: signedOutcome, signedRange: signedRange, web: webOutcome, webRange: webRange, mediaV2: mediaV2Outcome, mediaV2Range: mediaV2Range, finalError: nil))
         }
         return try web.get()
     }
@@ -415,7 +452,162 @@ extension QishuiMusicAPI {
         return body
     }
 
-    private static func track(in body: [String: Any]) -> [String: Any] {
+    /// Signed Luna app request. Same signing flow as `signedPCRequest`
+    /// (URL -> body -> headers -> signer -> x-helios/x-medusa -> request),
+    /// but with the official app host, the app query set and the okhttp
+    /// user agent. Used by the `media_v2` playback path.
+    func signedAppRequest(path: String, payload: [String: Any]) async throws -> [String: Any] {
+    guard isLoggedIn else { throw QishuiError.expiredLogin }
+    let account = credentials
+    let timestamp = Int64(now().timeIntervalSince1970 * 1000)
+    // One stable device identity for the app host: generated once and kept
+    // in UserDefaults; iid, cdid and device_id all use it.
+    let deviceID: String = {
+        let key = "qishui.app.device_id"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty { return saved }
+        let generated = UUID().uuidString
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }()
+    let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+    let query = [
+        "aid": "8478",
+        "app_name": "luna",
+        "device_platform": "android",
+        "version_code": "100218030",
+        "version_name": "21.8.0",
+        "channel": "appstore",
+        "package": "com.luna.music",
+        "ssmix": "a",
+        "_rticket": String(timestamp),
+        "iid": deviceID,
+        "cdid": deviceID,
+        "device_id": deviceID,
+        "resolution": "",
+        "device_model": Foundation.Host.current().localizedName ?? "",
+        "os_version": "\(osVersion.majorVersion).\(osVersion.minorVersion).\(osVersion.patchVersion)",
+        "language": String(Locale.preferredLanguages.first?.prefix(2) ?? "zh"),
+        "tz_name": TimeZone.current.identifier
+    ]
+    var components = URLComponents(string: Host.app.rawValue + path)!
+    components.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+    let bytes = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
+    let method = "POST"
+    var headers = [
+        "User-Agent": "okhttp/3.12.13.19"
+    ]
+    // The signer rejects an empty Cookie header, so anonymous requests omit it.
+    let cookie = Self.accountCookie(account)
+    if !cookie.isEmpty { headers["Cookie"] = cookie }
+    headers["Content-Type"] = "application/json; charset=utf-8"
+    headers["X-SS-STUB"] = bytes.md5Hex().uppercased()
+    var sign = URLRequest(url: Self.signerURL, timeoutInterval: 10)
+    sign.httpMethod = "POST"
+    sign.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    sign.setValue("Bearer " + Self.signerToken, forHTTPHeaderField: "Authorization")
+    sign.httpBody = try JSONSerialization.data(withJSONObject: [
+        "url": components.url!.absoluteString, "method": method, "body": String(decoding: bytes, as: UTF8.self),
+        "headers": headers, "ts_ms": timestamp
+    ])
+    let signed: Data, signerResponse: URLResponse
+    do {
+        (signed, signerResponse) = try await session.data(for: sign, delegate: QishuiNoRedirect())
+    } catch {
+        try Task.checkCancellation()
+        throw QishuiError.signerFailed
+    }
+    guard let status = (signerResponse as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+        let signature = try? JSONSerialization.jsonObject(with: signed) as? [String: Any],
+        signature["ok"] as? Bool != false else { throw QishuiError.signerFailed }
+    let returned = (signature["headers"] as? [String: Any] ?? [:]).merging(signature) { first, _ in first }
+    for key in ["x-helios", "x-medusa"] {
+        guard let value = returned.first(where: { $0.key.lowercased() == key })?.value as? String,
+            !value.isEmpty, !value.contains(where: \.isNewline) else { throw QishuiError.signerFailed }
+        headers[key] = value
+    }
+    for (field, name) in [("ms_token", "msToken"), ("a_bogus", "a_bogus")] {
+        if let value = signature[field] as? String, !value.isEmpty {
+            components.queryItems?.append(URLQueryItem(name: name, value: value))
+        }
+    }
+    try Task.checkCancellation()
+    guard isCurrentSession(account) else { throw CancellationError() }
+    var request = URLRequest(url: components.url!)
+    request.httpMethod = method
+    request.httpBody = bytes
+    request.allHTTPHeaderFields = headers
+    let (data, response) = try await session.data(for: request, delegate: QishuiNoRedirect())
+    try Task.checkCancellation()
+    guard isCurrentSession(account) else { throw CancellationError() }
+    guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+        !data.isEmpty else { throw QishuiError.signerFailed }
+    guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw QishuiError.invalidResponse }
+    try Self.validate(body)
+    return body
+}
+
+/// `media_v2` playback path (B5): the official app's free
+    /// limited-free route. Returns the streams plus the two probe strings
+    /// for `recordPlaybackProbe` (the caller records them). Never records
+    /// signer values or full playback URLs; the `urlPlayerInfo` excerpt in
+    /// the probe has its URLs redacted.
+    private func mediaV2Streams(trackID: String) async throws -> (streams: [PlaybackResource], outcome: String, range: String) {
+        let body = try await signedAppRequest(path: Self.mediaV2Path, payload: [
+            "media": [["id": trackID, "type": "TRACK", "track_param": ["limited_free_param": NSNull()]]],
+            "scene": "LOAD_COMPLETE_ENTITY_WHEN_PLAYER_PLAY",
+            "scene_name": "library",
+            "queue_type": "favorite_track_playlist",
+            "limited_free_scene": NSNull()
+        ])
+        let topMedia = body["media"] as? [[String: Any]]
+        let dataMedia = (body["data"] as? [String: Any])?["media"] as? [[String: Any]]
+        let media = topMedia ?? dataMedia ?? []
+        let hit = topMedia != nil ? "media" : (dataMedia != nil ? "data.media" : "none")
+        guard let item = media.first(where: { Self.string($0["id"]) == trackID }) ?? media.first else {
+            throw QishuiError.unavailable
+        }
+        let entity = item["entity"] as? [String: Any] ?? [:]
+        let wrapper = entity["trackWrapper"] as? [String: Any]
+            ?? entity["track_wrapper"] as? [String: Any] ?? [:]
+        let track = wrapper["track"] as? [String: Any] ?? [:]
+        let limitedFree = wrapper["limitedFreeInfo"] as? [String: Any]
+            ?? wrapper["limited_free_info"] as? [String: Any]
+            ?? track["limitedFreeInfo"] as? [String: Any]
+            ?? track["limited_free_info"] as? [String: Any]
+        let playerInfo = wrapper["playerInfo"] as? [String: Any]
+            ?? wrapper["player_info"] as? [String: Any]
+            ?? track["playerInfo"] as? [String: Any]
+            ?? track["player_info"] as? [String: Any] ?? [:]
+        let preview = wrapper["preview"] as? [String: Any]
+            ?? track["preview"] as? [String: Any] ?? [:]
+        let trackDurationMS = Self.integer(Self.number(track["duration"]))
+        var fullDuration = trackDurationMS
+        if fullDuration <= 0, let webBody = try? await webTrack(trackID) {
+            fullDuration = Self.integer(Self.number(Self.track(in: webBody)["duration"]))
+        }
+        let previewStartMS = Self.integer(Self.number(preview["start"]))
+        let previewDurationMS = Self.integer(Self.number(preview["duration"]))
+        let playableRange: [String: Any] = preview.isEmpty ? [:] : ["start": previewStartMS, "duration": previewDurationMS]
+        let trackDict: [String: Any] = ["duration": trackDurationMS, "playable_range": playableRange]
+        let urlPlayerInfo = Self.string(playerInfo["urlPlayerInfo"] ?? playerInfo["url_player_info"])
+        var expireAt = Self.number(playerInfo["expireAt"] ?? playerInfo["expire_at"])
+        if expireAt > 10_000_000_000 { expireAt /= 1000 }
+        let playerDict: [String: Any] = ["video_model": urlPlayerInfo, "expire_at": expireAt]
+        let streams = try Self.playbackResources(track: trackDict, player: playerDict, fullMS: fullDuration)
+        let limitedFreeFlag = (limitedFree?["limited_free"] as? Bool) ?? (limitedFree?["limitedFree"] as? Bool) ?? (limitedFree?["is_limited_free"] as? Bool) ?? false
+        let expired = expireAt > 0 && expireAt <= Date().timeIntervalSince1970
+        let quality = streams.map(\.quality).first ?? ""
+        let redacted: String = {
+            let prefix = String(urlPlayerInfo.prefix(500))
+            guard let regex = try? NSRegularExpression(pattern: "https?://[^\s\"\\]+") else { return prefix }
+            return regex.stringByReplacingMatches(in: prefix, range: NSRange(prefix.startIndex..., in: prefix), withTemplate: "[url]")
+        }()
+        let outcome = "成功（\(streams.count) 条流）; hit=\(hit)"
+        let range = "limitedFreeInfo=\(limitedFree != nil ? "yes" : "no"); limited_free=\(limitedFreeFlag); expire=\(expired ? "expired" : "valid"); quality=\(quality); urlPlayerInfo=\(urlPlayerInfo.isEmpty ? "none" : redacted)"
+        return (streams, outcome, range)
+    }
+
+private static func track(in body: [String: Any]) -> [String: Any] {
         let seo = body["seo_track"] as? [String: Any]
         return [body["track"], body["track_info"], seo?["track"]]
             .compactMap { $0 as? [String: Any] }.first { !$0.isEmpty } ?? [:]
