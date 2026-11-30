@@ -134,6 +134,12 @@ struct CustomSourcesSection: View {
                 actionLabel("从剪贴板导入音源", systemImage: "square.and.arrow.down")
             }
             .modifier(AccountActionStyle())
+            Button { Task { await store.checkAllHealth() } } label: {
+                actionLabel("全部检测", systemImage: "stethoscope")
+            }
+            .modifier(AccountActionStyle())
+            .disabled(store.sources.isEmpty || store.isCheckingAll)
+            if store.isCheckingAll { ProgressView("正在检测音源…") }
             if presentation.isImporting { ProgressView("正在导入音源…") }
         } header: {
             HStack {
@@ -184,6 +190,7 @@ struct CustomSourcesSection: View {
                         status(source)
                     }
                 }
+                healthLine(source)
                 if let notice = store.updateNotices[source.id] {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(notice.log)
@@ -205,6 +212,12 @@ struct CustomSourcesSection: View {
             #endif
         }
         .contextMenu(isReordering ? nil : ContextMenu {
+            Button {
+                Task { await store.checkHealth(id: source.id) }
+            } label: {
+                Label("检测", systemImage: "stethoscope")
+            }
+            .disabled(!source.isEnabled || store.isCheckingAll || store.health[source.id]?.status == .checking)
             Button {
                 Task { await store.reload(source.id) }
             } label: {
@@ -320,6 +333,83 @@ struct CustomSourcesSection: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// One line under the toggle: health dot + status text + "检测" button.
+    /// It sits outside the Toggle label on purpose, like the "查看更新"
+    /// button: a Button inside a Toggle label would fight the toggle tap.
+    @ViewBuilder
+    private func healthLine(_ source: CustomSource) -> some View {
+        let health = store.health[source.id]
+        HStack(spacing: 6) {
+            healthDot(source, health: health)
+            healthText(source, health: health)
+            Spacer()
+            if health?.status == .checking {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Button("检测") { Task { await store.checkHealth(id: source.id) } }
+                    .font(Theme.Typography.caption)
+                    .buttonStyle(.borderless)
+                    .disabled(!source.isEnabled || store.isCheckingAll)
+            }
+        }
+    }
+
+    private func healthDot(_ source: CustomSource, health: SourceHealth?) -> some View {
+        let status = health?.status ?? .untested
+        let (color, label, checking): (Color, String, Bool) = {
+            guard source.isEnabled else { return (.gray, String(localized: "已停用"), false) }
+            switch status {
+            case .ok: return (.green, String(localized: "正常"), false)
+            case .failed: return (.red, String(localized: "失效"), false)
+            case .checking: return (.gray, String(localized: "正在检测…"), true)
+            case .untested: return (.gray, String(localized: "未检测"), false)
+            }
+        }()
+        return StatusDot(color: color, isChecking: checking, help: label,
+                         accessibilityLabel: String(localized: "音源检测：\(label)"))
+    }
+
+    @ViewBuilder
+    private func healthText(_ source: CustomSource, health: SourceHealth?) -> some View {
+        if !source.isEnabled {
+            Text("已停用")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+        } else if let health {
+            switch health.status {
+            case .checking:
+                Text("正在检测…")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            case .ok:
+                Text("正常" + timeSuffix(health.checkedAt))
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.green)
+                    .lineLimit(1)
+            case .failed:
+                Text((health.detail ?? "检测失败") + timeSuffix(health.checkedAt))
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+            case .untested:
+                Text(health.detail ?? "未检测")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        } else {
+            Text("未检测")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func timeSuffix(_ date: Date?) -> String {
+        guard let date else { return "" }
+        return " · " + date.formatted(date: .numeric, time: .shortened)
     }
 
     /// "v1.2 · 作者"; versions already spelled with a leading v keep it once.
