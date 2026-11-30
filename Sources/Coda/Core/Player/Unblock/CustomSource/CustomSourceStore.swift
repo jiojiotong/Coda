@@ -57,6 +57,11 @@ final class CustomSourceStore: ObservableObject {
     @Published private(set) var sources: [CustomSource] = []
     @Published private(set) var statuses: [String: Status] = [:]
     @Published private(set) var updateNotices: [String: LXScriptRuntime.UpdateNotice] = [:]
+    /// One source's backend health, in memory only: a backend can die and
+    /// come back within hours, so a persisted verdict would go stale.
+    @Published private(set) var health: [String: SourceHealth] = [:]
+    /// True while "全部检测" is running; the per-row buttons are disabled then.
+    @Published private(set) var isCheckingAll = false
 
     private var runtimes: [String: LXScriptRuntime] = [:]
     private var loading: [String: Task<LXScriptRuntime.Capabilities, Error>] = [:]
@@ -222,6 +227,7 @@ final class CustomSourceStore: ObservableObject {
         sources.removeAll { $0.id == id }
         statuses[id] = nil
         updateNotices[id] = nil
+        health[id] = nil
         save()
     }
 
@@ -292,6 +298,7 @@ final class CustomSourceStore: ObservableObject {
         runtimes.removeValue(forKey: id)?.close()
         statuses[id] = .idle
         updateNotices[id] = nil
+        health[id] = nil
     }
 
     private func save() {
@@ -300,6 +307,50 @@ final class CustomSourceStore: ObservableObject {
             try data.write(to: fileURL, options: .atomic)
         } catch {
             Self.log.error("save error=\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    // MARK: - Health check
+
+    /// Checks one enabled source: script load, a search or known-ID probe,
+    /// then a strict liveness check of the returned address. Only the latest
+    /// result for the current script is kept; a removal, re-import or
+    /// disable while the check runs discards it.
+    func checkHealth(id: String) async {
+        guard let source = sources.first(where: { $0.id == id }), source.isEnabled else { return }
+        guard health[id]?.status != .checking else { return }
+        let script = source.script
+        health[id] = SourceHealth(status: .checking, checkedAt: nil, detail: nil)
+        let result: SourceHealth
+        do {
+            let (runtime, capabilities) = try await runtime(for: id)
+            result = await SourceHealthCheck.check(source: source, runtime: runtime, capabilities: capabilities)
+        } catch {
+            result = SourceHealth(status: .failed, checkedAt: Date(),
+                                  detail: "脚本加载失败：\(SourceHealthCheck.oneLine(error.localizedDescription))")
+        }
+        guard let current = sources.first(where: { $0.id == id }),
+              current.isEnabled, current.script == script else { return }
+        health[id] = result
+    }
+
+    /// Checks every enabled source, at most three at a time so a full sweep
+    /// does not hammer the backends. Each row is written back as it finishes.
+    func checkAllHealth() async {
+        guard !isCheckingAll else { return }
+        isCheckingAll = true
+        defer { isCheckingAll = false }
+        let ids = enabledSources.map(\.id)
+        var index = ids.startIndex
+        while index < ids.endIndex {
+            let end = ids.index(index, offsetBy: SourceHealthCheck.maxConcurrentChecks, limitedBy: ids.endIndex) ?? ids.endIndex
+            let batch = ids[index..<end]
+            await withTaskGroup(of: Void.self) { group in
+                for id in batch {
+                    group.addTask { await self.checkHealth(id: id) }
+                }
+            }
+            index = end
         }
     }
 }
