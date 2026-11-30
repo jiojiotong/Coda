@@ -14,6 +14,7 @@ struct MusicAccountsSection: View {
     @ObservedObject private var manager = MusicAccountManager.shared
     @ObservedObject private var qishui = QishuiMusicAPI.shared
     @ObservedObject var presentation: MusicAccountsPresentation
+    @State private var isRefreshingMembership = false
 
     var body: some View {
         Section("账号管理") {
@@ -78,17 +79,31 @@ struct MusicAccountsSection: View {
                 Text(qishui.lastPlaybackProbe?.displayText ?? "还没有点播过汽水歌曲：点一首播不了的歌（如《第 57 次取消发送》），再回来看这里。")
                     .font(.system(.caption, design: .monospaced))
                 Button {
-                    Task { await manager.refreshMemberships() }
+                    Task {
+                        isRefreshingMembership = true
+                        await manager.refreshMemberships()
+                        isRefreshingMembership = false
+                        ToastCenter.shared.show("会员状态已刷新")
+                    }
                 } label: {
                     actionLabel("刷新会员状态", systemImage: "arrow.clockwise")
                 }
                 .modifier(AccountActionStyle())
-                .disabled(manager.isSwitching)
+                .disabled(manager.isSwitching || isRefreshingMembership)
+                if isRefreshingMembership { ProgressView("正在刷新会员状态…") }
                 Button {
                     Platform.copyToPasteboard(string: qishuiProbeCopyText)
                     ToastCenter.shared.show("诊断信息已复制到剪贴板")
                 } label: {
                     actionLabel("复制诊断信息", systemImage: "doc.on.doc")
+                }
+                .modifier(AccountActionStyle())
+                .disabled(manager.isSwitching || (qishui.lastMembershipProbe == nil && qishui.lastPlaybackProbe == nil))
+                Button {
+                    qishui.clearProbes()
+                    ToastCenter.shared.show("诊断日志已清理")
+                } label: {
+                    actionLabel("清理诊断日志", systemImage: "trash")
                 }
                 .modifier(AccountActionStyle())
                 .disabled(manager.isSwitching || (qishui.lastMembershipProbe == nil && qishui.lastPlaybackProbe == nil))
