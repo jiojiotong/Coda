@@ -599,7 +599,7 @@ extension QishuiMusicAPI {
         let quality = streams.map(\.quality).first ?? ""
         let redacted: String = {
             let prefix = String(urlPlayerInfo.prefix(500))
-            guard let regex = try? NSRegularExpression(pattern: "https?://[^\s\"\\]+") else { return prefix }
+            guard let regex = try? NSRegularExpression(pattern: "https?://[^\\s\"\\\\]+") else { return prefix }
             return regex.stringByReplacingMatches(in: prefix, range: NSRange(prefix.startIndex..., in: prefix), withTemplate: "[url]")
         }()
         let outcome = "成功（\(streams.count) 条流）; hit=\(hit)"
