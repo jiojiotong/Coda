@@ -38,6 +38,8 @@ final class IOSUpdater: NSObject, ObservableObject {
     func check(interactive: Bool) {
         // Keep a network update sheet from stealing input during transition UI tests.
         if !interactive && ProcessInfo.processInfo.environment["CODA_PLAYER_TRANSITION_DIAGNOSTICS"] == "1" { return }
+        // Fork builds are sideloaded by hand; never auto-check on launch.
+        if !interactive { return }
         phase = .checking
         if interactive { showSheet = true }
         Task {
