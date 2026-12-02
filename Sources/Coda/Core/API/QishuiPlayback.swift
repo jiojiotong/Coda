@@ -447,7 +447,7 @@ extension QishuiMusicAPI {
     /// (URL -> body -> headers -> signer -> x-helios/x-medusa -> request),
     /// but with the official app host, the app query set and the okhttp
     /// user agent. Used by the `media_v2` playback path.
-    func signedAppRequest(path: String, payload: [String: Any]) async throws -> [String: Any] {
+    func signedAppRequest(path: String, payload: [String: Any]) async throws -> (body: [String: Any]?, diag: String) {
     guard isLoggedIn else { throw QishuiError.expiredLogin }
     let account = credentials
     let timestamp = Int64(now().timeIntervalSince1970 * 1000)
@@ -537,11 +537,14 @@ extension QishuiMusicAPI {
     let (data, response) = try await session.data(for: request, delegate: QishuiNoRedirect())
     try Task.checkCancellation()
     guard isCurrentSession(account) else { throw CancellationError() }
-    guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
-        !data.isEmpty else { throw QishuiError.unavailable }
-    guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw QishuiError.invalidResponse }
+    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+    var diag = "status=\(status) len=\(data.count)"
+    guard (200..<300).contains(status), !data.isEmpty else { return (nil, diag) }
+    let parsed = try? JSONSerialization.jsonObject(with: data)
+    guard let body = parsed as? [String: Any] else { return (nil, diag + " json=bad") }
+    diag += " keys=" + body.keys.sorted().joined(separator: ",")
     try Self.validate(body)
-    return body
+    return (body, diag)
 }
 
 /// `media_v2` playback path (B5): the official app's free
@@ -550,17 +553,45 @@ extension QishuiMusicAPI {
     /// signer values or full playback URLs; the `urlPlayerInfo` excerpt in
     /// the probe has its URLs redacted.
     private func mediaV2Streams(trackID: String) async throws -> (streams: [PlaybackResource], outcome: String, range: String) {
-        let body = try await signedAppRequest(path: Self.mediaV2Path, payload: [
-            "media": [["id": trackID, "type": "track", "track_param": ["limited_free_param": [String: Any]()]]],
+        // Diag build: fetch the authenticated PC track first and forward
+        // whatever entitlement fields the server issued for this track
+        // (check_context / limitedFreeInfo). Structure only in probes;
+        // the sign value is forwarded, never logged.
+        var trackDiag = "trackResp=未取"
+        var trackParam: [String: Any] = ["limited_free_param": [String: Any]()]
+        var checkContext: String?
+        do {
+            let trackBody = try await signedPCPost(path: Self.trackPath, payload: [
+                "track_id": trackID, "media_type": "track", "queue_type": "favorite_track_playlist", "scene_name": "library"
+            ])
+            let found = Self.entitlementFields(in: trackBody)
+            trackDiag = found.diag
+            checkContext = found.checkContext
+            if let param = found.limitedFreeParam {
+                trackParam["limited_free_param"] = param
+            }
+        } catch {
+            if error is CancellationError { throw error }
+            trackDiag = "trackResp=取失败(\(Self.probeErrorText(error)))"
+        }
+        var mediaItem: [String: Any] = ["id": trackID, "type": "track", "track_param": trackParam]
+        if let checkContext, !checkContext.isEmpty {
+            mediaItem["check_context"] = checkContext
+        }
+        let (bodyOpt, appDiag) = try await signedAppRequest(path: Self.mediaV2Path, payload: [
+            "media": [mediaItem],
             "scene": "load_complete_entity_when_player_play",
             "queue_type": "search_one_track",
         ])
+        guard let body = bodyOpt else {
+            return ([], "media_v2空响应", trackDiag + "; " + appDiag)
+        }
         let topMedia = body["media"] as? [[String: Any]]
         let dataMedia = (body["data"] as? [String: Any])?["media"] as? [[String: Any]]
         let media = topMedia ?? dataMedia ?? []
         let hit = topMedia != nil ? "media" : (dataMedia != nil ? "data.media" : "none")
         guard let item = media.first(where: { Self.string($0["id"]) == trackID }) ?? media.first else {
-            throw QishuiError.unavailable
+            return ([], "media_v2无media(hit=\(hit))", trackDiag + "; " + appDiag)
         }
         let entity = item["entity"] as? [String: Any] ?? [:]
         let wrapper = entity["trackWrapper"] as? [String: Any]
@@ -598,12 +629,65 @@ extension QishuiMusicAPI {
             guard let regex = try? NSRegularExpression(pattern: "https?://[^\\s\"\\\\]+") else { return prefix }
             return regex.stringByReplacingMatches(in: prefix, range: NSRange(prefix.startIndex..., in: prefix), withTemplate: "[url]")
         }()
-        let outcome = "成功（\(streams.count) 条流）; hit=\(hit)"
-        let range = "limitedFreeInfo=\(limitedFree != nil ? "yes" : "no"); limited_free=\(limitedFreeFlag); expire=\(expired ? "expired" : "valid"); quality=\(quality); urlPlayerInfo=\(urlPlayerInfo.isEmpty ? "none" : redacted)"
+        let outcome = "成功（\(streams.count) 条流）; hit=\(hit); " + appDiag
+        let range = trackDiag + "; limitedFreeInfo=\(limitedFree != nil ? "yes" : "no"); limited_free=\(limitedFreeFlag); expire=\(expired ? "expired" : "valid"); quality=\(quality); urlPlayerInfo=\(urlPlayerInfo.isEmpty ? "none" : redacted)"
         return (streams, outcome, range)
     }
 
-private static func track(in body: [String: Any]) -> [String: Any] {
+/// Diag: locate server-issued entitlement fields in a track response.
+    /// Searches the shapes Coda already parses (body / track / track_info /
+    /// seo_track) plus wrapper nests. Returns structure-only diagnostics;
+    /// the `sign` value is forwarded inside the param, never logged.
+    private static func entitlementFields(in body: [String: Any]) -> (checkContext: String?, limitedFreeParam: [String: Any]?, diag: String) {
+        let seo = body["seo_track"] as? [String: Any]
+        let candidates: [[String: Any]] = [
+            body,
+            track(in: body),
+            seo ?? [:],
+            seo?["track"] as? [String: Any] ?? [:],
+            body["trackWrapper"] as? [String: Any] ?? [:],
+            body["entity"] as? [String: Any] ?? [:],
+        ]
+        var checkContext: String?
+        var info: [String: Any]?
+        for dict in candidates {
+            let cc = string(dict["check_context"] ?? dict["checkContext"])
+            if checkContext == nil, !cc.isEmpty { checkContext = cc }
+            if info == nil {
+                info = dict["limitedFreeInfo"] as? [String: Any]
+                    ?? dict["limited_free_info"] as? [String: Any]
+            }
+        }
+        var param: [String: Any]?
+        var infoDiag = "lfInfo=无"
+        if let info {
+            let keys = info.keys.sorted().joined(separator: ",")
+            if let built = limitedFreeParam(from: info) {
+                param = built
+                infoDiag = "lfInfo=有(\(keys)) param=已组装"
+            } else {
+                infoDiag = "lfInfo=有(\(keys)) param=过期未带"
+            }
+        }
+        let ccDiag = checkContext.map { "check_context=有(len=\($0.count))" } ?? "check_context=无"
+        let topKeys = body.keys.sorted().joined(separator: ",")
+        return (checkContext, param, "trackResp keys=\(topKeys); \(ccDiag); \(infoDiag)")
+    }
+
+    /// B5 §3.4: copy the 12 NetLimitedFreeParam fields from a
+    /// NetLimitedFreeInfo. Returns nil when expireTime has passed.
+    private static func limitedFreeParam(from info: [String: Any]) -> [String: Any]? {
+        var expireMS = number(info["expireTime"] ?? info["expire_time"])
+        if expireMS > 0, expireMS <= 10_000_000_000 { expireMS *= 1000 }
+        if expireMS > 0, expireMS <= Date().timeIntervalSince1970 * 1000 { return nil }
+        var param: [String: Any] = ["fromOtherQueue": false, "isLoginSupport": false, "isLogoutSupport": false]
+        for key in ["limitedFree", "expireTime", "sign", "signVersion", "limitedFreeType", "interceptType", "rewindPrevInterceptType", "trackValue", "lunaCommercialStyle"] {
+            if let value = info[key] { param[key] = value }
+        }
+        return param
+    }
+
+    private static func track(in body: [String: Any]) -> [String: Any] {
         let seo = body["seo_track"] as? [String: Any]
         return [body["track"], body["track_info"], seo?["track"]]
             .compactMap { $0 as? [String: Any] }.first { !$0.isEmpty } ?? [:]
