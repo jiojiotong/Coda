@@ -537,9 +537,9 @@ extension QishuiMusicAPI {
     let (data, response) = try await session.data(for: request, delegate: QishuiNoRedirect())
     try Task.checkCancellation()
     guard isCurrentSession(account) else { throw CancellationError() }
-    let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-    var diag = "status=\(status) len=\(data.count)"
-    guard (200..<300).contains(status), !data.isEmpty else { return (nil, diag) }
+    let httpStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
+    var diag = "status=\(httpStatus) len=\(data.count)"
+    guard (200..<300).contains(httpStatus), !data.isEmpty else { return (nil, diag) }
     let parsed = try? JSONSerialization.jsonObject(with: data)
     guard let body = parsed as? [String: Any] else { return (nil, diag + " json=bad") }
     diag += " keys=" + body.keys.sorted().joined(separator: ",")
