@@ -3,27 +3,36 @@ import Testing
 @testable import CodaCore
 
 private final class DeferredImageProtocol: URLProtocol, @unchecked Sendable {
+    /// Every live request, in arrival order. This used to be a single slot
+    /// that `stopLoading` never cleared: once a request was abandoned (a
+    /// fetch the test did not service — the cache's own retry after a
+    /// failure is one), its dead instance stayed in the slot, the next
+    /// `pendingRequest()` "finished" that corpse, and the real request
+    /// hung unserviced into two 60-second session timeouts. That is what
+    /// made the expiry and budget tests fail (and take 182s / 847s) on CI
+    /// while passing on a quiet machine.
     final class State: @unchecked Sendable {
         private let lock = NSLock()
-        private var pending: DeferredImageProtocol?
-        func set(_ value: DeferredImageProtocol?) { lock.lock(); pending = value; lock.unlock() }
-        func get() -> DeferredImageProtocol? { lock.lock(); defer { lock.unlock() }; return pending }
+        private var pending: [DeferredImageProtocol] = []
+        func add(_ value: DeferredImageProtocol) { lock.withLock { pending.append(value) } }
+        func remove(_ value: DeferredImageProtocol) { lock.withLock { pending.removeAll { $0 === value } } }
+        func get() -> DeferredImageProtocol? { lock.withLock { pending.first } }
     }
     static let state = State()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.state.set(self) }
-    override func stopLoading() {}
+    override func startLoading() { Self.state.add(self) }
+    override func stopLoading() { Self.state.remove(self) }
     func finish(_ data: Data) {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "image/png"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
-        Self.state.set(nil)
+        Self.state.remove(self)
     }
     func fail() {
         client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
-        Self.state.set(nil)
+        Self.state.remove(self)
     }
 }
 
@@ -39,7 +48,10 @@ struct ImageCacheClearTests {
     private let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5XkAAAAASUVORK5CYII=")!
 
     private func pendingRequest() async throws -> DeferredImageProtocol {
-        for _ in 0..<200 where DeferredImageProtocol.state.get() == nil { try await Task.sleep(for: .milliseconds(5)) }
+        // 10s deadline: registration happens on the session's own queue,
+        // and the cache's retry only starts after its 1s pause — a 1s
+        // budget was itself racy on a loaded runner.
+        for _ in 0..<2000 where DeferredImageProtocol.state.get() == nil { try await Task.sleep(for: .milliseconds(5)) }
         return try #require(DeferredImageProtocol.state.get())
     }
 
@@ -102,6 +114,10 @@ struct ImageCacheClearTests {
         let failed = try await pendingRequest()
         #expect(failed.request.cachePolicy == .reloadIgnoringLocalCacheData)
         failed.fail()
+        // The cache retries a failed fetch once, after a 1s pause. Fail
+        // that attempt too — otherwise it sits unserviced until the
+        // session timeout and the load below takes a minute to resolve.
+        try await pendingRequest().fail()
         #expect(await expired.value != nil)
         // Failure must not renew freshness and suppress a subsequent retry.
         #expect(cache.cachedImage(for: url) == nil)
