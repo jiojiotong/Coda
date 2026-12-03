@@ -158,11 +158,18 @@ import Testing
     }
 
     @MainActor @Test func scheduledTransitionAndPauseUseTheSameProjectedClock() async throws {
+        // The second line sits far in the future on purpose: the cursor
+        // advances on a real projected clock, so the first expectation only
+        // holds inside the window between the two line starts. A 0.3s
+        // second line leaves ~200ms of slack, which a loaded CI runner
+        // blows through (the sleep itself returns late and the index has
+        // legitimately advanced to 1). The 2s line keeps the same contract
+        // with an order of magnitude more room on both sides.
         let parsed = ParsedLyrics(lines: [LyricLine(id: 0, time: 0.03, text: "第一句"),
-                                          LyricLine(id: 1, time: 0.3, text: "第二句")])
+                                          LyricLine(id: 1, time: 2.0, text: "第二句")])
         let cursor = LyricsCursor()
         cursor.synchronize(lyrics: parsed, at: 0, playing: true)
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(300))
         #expect(cursor.activeIndex == 0)
         cursor.synchronize(lyrics: parsed, at: 0.1, playing: false)
         try await Task.sleep(for: .milliseconds(250))
