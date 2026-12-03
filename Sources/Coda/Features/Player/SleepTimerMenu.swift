@@ -122,7 +122,11 @@ struct SleepTimerWheelSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 DatePicker("睡眠定时", selection: $selectedDate, displayedComponents: [.hourAndMinute])
+                    #if os(iOS)
                     .datePickerStyle(.wheel)
+                    #else
+                    .datePickerStyle(.graphical)
+                    #endif
                     .labelsHidden()
                 Button("开始") {
                     sleepTimer.schedule(afterMinutes: totalMinutes)
@@ -146,7 +150,9 @@ struct SleepTimerWheelSheet: View {
             }
             .padding()
             .navigationTitle("睡眠定时")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
