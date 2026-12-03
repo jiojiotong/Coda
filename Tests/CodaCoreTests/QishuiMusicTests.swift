@@ -199,6 +199,29 @@ private final class QishuiFixture: URLProtocol, @unchecked Sendable {
                 } else {
                     result = ["status_code": 1]
                 }
+            case "/luna/media_v2":
+                #expect(request.url?.host == "beta-luna.douyin.com")
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "X-Helios") == "test-helios")
+                #expect(request.value(forHTTPHeaderField: "X-Medusa") == "test-medusa")
+                #expect(request.value(forHTTPHeaderField: "X-SS-STUB") == Self.rawBody(request).md5Hex().uppercased())
+                // No media items: the app path yields no streams here, so
+                // playback falls through to the signed PC path below.
+                result = ["media": []]
+            case "/luna/commerce/v2/commerce_info":
+                #expect(request.url?.host == "beta-luna.douyin.com")
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "X-Helios") == "test-helios")
+                #expect(request.value(forHTTPHeaderField: "X-Medusa") == "test-medusa")
+                #expect(Self.body(request)["includes"] as? [String] == ["benefit_base", "incentive"])
+                result = ["benefit_base": ["play_entitlement": ["expire_at": 1_900_000_000]],
+                          "incentive": ["available": false]]
+            case "/luna/search/track":
+                #expect(request.url?.host == "beta-luna.douyin.com")
+                #expect(request.httpMethod == "POST")
+                #expect(request.value(forHTTPHeaderField: "X-Helios") == "test-helios")
+                #expect(request.value(forHTTPHeaderField: "X-Medusa") == "test-medusa")
+                result = ["data": ["resultGroups": []]]
             case "/luna/pc/me/collection/media", "/luna/pc/me/collection/media/delete":
                 let payload = Self.body(request)
                 #expect(request.httpMethod == "POST")
@@ -310,7 +333,10 @@ private final class QishuiFixture: URLProtocol, @unchecked Sendable {
                 #expect(request.url?.absoluteString == "http://103.236.75.83:8899/sign")
                 #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
                 let target = (json["url"] as? String).flatMap(URL.init(string:))
-                #expect(target?.host == "api.qishui.com")
+                // Two signed hosts exist: the PC host (signedPCRequest) and
+                // the app host (signedAppRequest — the 21.9.0 media_v2 /
+                // commerce_info protocol). Both are legitimate sign targets.
+                #expect(target?.host == "api.qishui.com" || target?.host == "beta-luna.douyin.com")
                 if target?.path == "/luna/pc/search/track" {
                     // Search is anonymous: signed GET, no body, no stub.
                     #expect(json["method"] as? String == "GET" && json["body"] as? String == "")
@@ -320,15 +346,21 @@ private final class QishuiFixture: URLProtocol, @unchecked Sendable {
                 }
                 #expect(headers?["Cookie"]?.contains("sessionid=confirmed-session") == true)
                 let paths: [String]
-                switch mode {
-                case "signedFeed": paths = ["/luna/pc/feed/mode", "/luna/pc/feed/song-tab", "/luna/pc/feed/radio/tracks"]
-                case "signedFavorites": paths = ["/luna/pc/me/collection/media", "/luna/pc/me/collection/media/delete"]
-                case let value where value.hasPrefix("createPlaylist"): paths = ["/luna/pc/me/playlist"]
-                case "signedCollections":
-                    paths = ["playlist", "album", "artist"].flatMap { kind in
-                        ["/luna/pc/me/collection/\(kind)", "/luna/pc/me/collection/\(kind)/delete"]
+                if target?.host == "beta-luna.douyin.com" {
+                    // The app host only ever carries the media_v2 playback
+                    // path, its commerce_info entitlement read and its search.
+                    paths = ["/luna/media_v2", "/luna/commerce/v2/commerce_info", "/luna/search/track"]
+                } else {
+                    switch mode {
+                    case "signedFeed": paths = ["/luna/pc/feed/mode", "/luna/pc/feed/song-tab", "/luna/pc/feed/radio/tracks"]
+                    case "signedFavorites": paths = ["/luna/pc/me/collection/media", "/luna/pc/me/collection/media/delete"]
+                    case let value where value.hasPrefix("createPlaylist"): paths = ["/luna/pc/me/playlist"]
+                    case "signedCollections":
+                        paths = ["playlist", "album", "artist"].flatMap { kind in
+                            ["/luna/pc/me/collection/\(kind)", "/luna/pc/me/collection/\(kind)/delete"]
+                        }
+                    default: paths = ["/luna/pc/track_v2"]
                     }
-                default: paths = ["/luna/pc/track_v2"]
                 }
                 #expect(paths.contains(target?.path ?? ""))
                 #expect(headers?["X-SS-STUB"] == Data((json["body"] as? String ?? "").utf8).md5Hex().uppercased())
@@ -683,7 +715,12 @@ struct QishuiMusicTests {
         async let playback = client.playback(trackID: "track", quality: .standard)
         let (result, reused) = try await (preload, playback)
         #expect(reused.url == result.url)
-        #expect(QishuiFixture.signedPlaybackRequestCount == count + 1)
+        // One playback resolution now POSTs the signed PC track_v2 twice:
+        // mediaV2Streams fetches it once for the entitlement / check_context
+        // fields, and the signed PC fallback fetches it again for the streams
+        // themselves. The two concurrent playback() calls still share a
+        // single resolution, so the count grows by exactly 2.
+        #expect(QishuiFixture.signedPlaybackRequestCount == count + 2)
         #expect(result.durationMS == 297240)
         #expect(result.url == "https://audio.douyinvod.com/track.m4a")
         #expect(result.level == .standard)
