@@ -2319,8 +2319,22 @@ struct PlaybackEngineSmokeTests {
             engine.outputVolume = 0
             engine.play(deck: .a, from: 2.6)
             engine.scheduleTransition(.plain(plan), from: .a, to: .b)
-            Thread.sleep(forTimeInterval: 1.2)
-            o.midRamp = engine.effectSnapshot(of: .a).rate
+            // The glide is a function of the *rendered* position — it starts
+            // at 2.7, just 0.1s of source past the 2.6 start — and this
+            // suite's own probe notes that CI outputs can run well under
+            // real time, so a fixed wall-clock sleep can sample before the
+            // render clock has carried the deck into the ramp at all (the
+            // rate is then a truthful 1.0). Poll the rate itself, the way
+            // the rest of this file polls positions: the wait ends the
+            // moment the glide is observably running, and if it never runs
+            // the recorded rate stays 1.0 and the expectation below fails.
+            let midDeadline = Date().addingTimeInterval(10)
+            var midRate = engine.effectSnapshot(of: .a).rate
+            while midRate >= 0.999, Date() < midDeadline {
+                Thread.sleep(forTimeInterval: 0.05)
+                midRate = engine.effectSnapshot(of: .a).rate
+            }
+            o.midRamp = midRate
             // Play past the out point, where the plan is dropped.
             _ = pollPosition(engine, deck: .a, past: 5.6, timeout: 8)
             Thread.sleep(forTimeInterval: 0.5)
