@@ -41,7 +41,7 @@ struct NowPlayingSplitColumnPlanTests {
     @Test(arguments: viewports.map(\.name))
     func columnFillsViewport(name: String) {
         let viewport = Self.viewports.first { $0.name == name }!
-        let plan = NowPlayingSplitColumnPlan(size: viewport.size, allowsHidingVolume: viewport.hidesVolume)
+        let plan = NowPlayingSplitColumnPlan(size: viewport.size)
         let geometry = plan.geometry
         #expect(plan.coverSize > 0)
         // The cover and controls fit between the side margins.
@@ -66,16 +66,16 @@ struct NowPlayingSplitColumnPlanTests {
 
     @Test func tallMacWindowGrowsCover() {
         let size = CGSize(width: 1600, height: 1170)
-        let plan = NowPlayingSplitColumnPlan(size: size, allowsHidingVolume: true)
+        let plan = NowPlayingSplitColumnPlan(size: size)
         #expect(plan.coverSize > Self.legacy(size: size).cover)
         #expect(plan.footerGap < 40)
     }
 
-    @Test func shortMacWindowDropsVolumeBeforeShrinkingCoverTooFar() {
-        let plan = NowPlayingSplitColumnPlan(size: .init(width: 1200, height: 520), allowsHidingVolume: true)
-        #expect(!plan.showsVolume)
-        let iPad = NowPlayingSplitColumnPlan(size: .init(width: 1200, height: 520))
-        #expect(iPad.showsVolume)
+    @Test func shortWindowShrinksCoverAndStillFillsHeight() {
+        let short = NowPlayingSplitColumnPlan(size: .init(width: 1200, height: 520))
+        let tall = NowPlayingSplitColumnPlan(size: .init(width: 1200, height: 900))
+        #expect(short.coverSize < tall.coverSize)
+        #expect(abs(short.totalHeight - short.geometry.contentHeight) < 1)
     }
 
     /// The previous layout: fixed controls and one spacer above the footer.
@@ -93,7 +93,7 @@ struct NowPlayingSplitColumnPlanTests {
         guard let path = ProcessInfo.processInfo.environment["CODA_SPLIT_PLAN_DUMP"] else { return }
         var rows: [[String: Any]] = []
         for viewport in Self.viewports {
-            let plan = NowPlayingSplitColumnPlan(size: viewport.size, allowsHidingVolume: viewport.hidesVolume)
+            let plan = NowPlayingSplitColumnPlan(size: viewport.size)
             let old = Self.legacy(size: viewport.size)
             let g = plan.geometry
             rows.append([
@@ -107,8 +107,7 @@ struct NowPlayingSplitColumnPlanTests {
                     "artworkGap": plan.artworkGap, "metadataHeight": plan.metadataHeight,
                     "metadataGap": plan.metadataGap, "progressHeight": plan.progressHeight,
                     "progressGap": plan.progressGap, "transportHeight": plan.transportHeight,
-                    "transportGap": plan.transportGap, "volumeHeight": plan.volumeHeight,
-                    "showsVolume": plan.showsVolume, "footerGap": plan.footerGap,
+                    "footerGap": plan.footerGap,
                     "footerHeight": plan.footerHeight,
                 ],
                 "old": [
