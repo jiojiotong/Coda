@@ -13,10 +13,9 @@ concurrency:
 
 jobs:
   build-and-test:
-    # Package.swift declares .macOS("15.0") and swift-tools-version 6.1, so the
-    # standard macos-15 image is sufficient. macos-26 is a scarce hosted pool and
-    # jobs were being cancelled after 15 min with zero steps allocated.
-    runs-on: macos-15
+    # The macos-15 pool also starved on the evening of 2026-12-03 (repeated
+    # 15-min queue cancellations with zero steps allocated), so back to macos-26.
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
