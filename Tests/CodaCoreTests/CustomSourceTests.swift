@@ -75,8 +75,11 @@ struct CustomSourceTests {
 
     @Test func triesTheTracksOwnPlatformFirst() {
         let declared: LXScriptRuntime.Capabilities = ["wy": [], "tx": [], "kg": [], "kw": []]
-        #expect(CustomUnblockSource.platforms(for: .qq, declared: declared) == ["tx", "wy", "kg"])
-        #expect(CustomUnblockSource.platforms(for: .qishui, declared: declared) == ["wy", "tx", "kg"])
+        // kw is the last fallback: its song ID comes from the script's own
+        // search, so it only runs after wy/tx/kg (717df5a). These lists
+        // predate it and were never updated.
+        #expect(CustomUnblockSource.platforms(for: .qq, declared: declared) == ["tx", "wy", "kg", "kw"])
+        #expect(CustomUnblockSource.platforms(for: .qishui, declared: declared) == ["wy", "tx", "kg", "kw"])
         #expect(CustomUnblockSource.platforms(for: .netease, declared: ["kg": []]) == ["kg"])
     }
 
