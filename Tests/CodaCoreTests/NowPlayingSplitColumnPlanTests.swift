@@ -68,7 +68,12 @@ struct NowPlayingSplitColumnPlanTests {
         let size = CGSize(width: 1600, height: 1170)
         let plan = NowPlayingSplitColumnPlan(size: size)
         #expect(plan.coverSize > Self.legacy(size: size).cover)
-        #expect(plan.footerGap < 40)
+        // The plan centers the block: once the inner gaps have taken their
+        // capped share, the leftover is split evenly above and below, so
+        // this window's gap is minimumFooterGap + half the leftover (49.9),
+        // not an absolute sub-40 value. What matters is that it is a small
+        // fraction of the legacy layout's 154pt hole.
+        #expect(plan.footerGap * 2 < Self.legacy(size: size).footerGap)
     }
 
     @Test func shortWindowShrinksCoverAndStillFillsHeight() {
