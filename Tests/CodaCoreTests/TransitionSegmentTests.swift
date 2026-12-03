@@ -104,7 +104,17 @@ private func withWatchdog<T>(_ label: String, timeout: TimeInterval,
 }
 
 private let audioOutputAvailable = Task {
-    await withWatchdog("audioOutputProbe", timeout: 45) {
+    // The probe is an environment gate, not an assertion: it starts a bare
+    // AVAudioEngine, and on a CI runner that start can block inside
+    // CoreAudio (first HAL initialisation, or contention with other suites'
+    // engines — see the deadlock note on the suite below). Timing out
+    // therefore means "no usable output here", exactly like `start()`
+    // throwing: resolve to false and let the tests skip, rather than
+    // recording a watchdog issue against whichever test happened to await
+    // the probe first. Hence `runWithWatchdog` directly — the local
+    // `withWatchdog` wrapper records an issue on timeout, which is what
+    // the engine-driving tests want and what a gate must not do.
+    await runWithWatchdog("segment-audioOutputProbe", timeout: 45) {
         probeAudioOutput()
     } ?? false
 }
