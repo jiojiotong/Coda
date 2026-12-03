@@ -16,7 +16,7 @@ jobs:
     # The macos-15 pool also starved on the evening of 2026-12-03 (repeated
     # 15-min queue cancellations with zero steps allocated), so back to macos-26.
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
