@@ -162,9 +162,35 @@ final class ArtworkFlowRenderer: @unchecked Sendable {
 
     func texture(from image: CGImage) throws -> MTLTexture? {
         guard let device else { return nil }
-        return try MTKTextureLoader(device: device).newTexture(cgImage: image, options: [
-            .SRGB: false, .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue)
-        ])
+        // Upload manually instead of MTKTextureLoader's synchronous API: that
+        // call semaphore-waits for internal async work that can need the main
+        // run loop, so calling it from the main thread can deadlock. Observed
+        // in CI: the test process's main thread parked inside
+        // newTextureWithCGImage while every MainActor test queued behind it
+        // until the job timed out. replace(region:) has no such dependency,
+        // matching ArtworkFlowPreparation.texture below.
+        let width = image.width
+        let height = image.height
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.usage = [.shaderRead]
+        descriptor.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: descriptor),
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                    | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        // Flip so memory row 0 is the image's top row, as MTKTextureLoader
+        // would have uploaded it.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let data = context.data else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0,
+                        withBytes: data, bytesPerRow: width * 4)
+        return texture
     }
 
     /// Returns the command buffer so host checks can read the real rendered pixels.
