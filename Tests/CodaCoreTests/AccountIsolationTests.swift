@@ -35,6 +35,29 @@ private final class DeferredAPIProtocol: URLProtocol, @unchecked Sendable {
 
 private struct DeferredReplyTimeout: Error {}
 
+/// Resume-once gate for racing an unstructured task against a deadline:
+/// whichever side arrives first resumes the continuation, the loser is
+/// discarded. The lock makes the single-resume guarantee thread-safe.
+private final class ResumeOnce<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+
+    init(_ continuation: CheckedContinuation<T, Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: T) { take()?.resume(returning: value) }
+    func resume(throwing error: Error) { take()?.resume(throwing: error) }
+
+    private func take() -> CheckedContinuation<T, Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        let taken = continuation
+        continuation = nil
+        return taken
+    }
+}
+
 @Suite("Account response isolation", .serialized)
 struct AccountIsolationTests {
     /// The deferred reply is delivered by hand via `finish`, so awaiting the
@@ -42,16 +65,25 @@ struct AccountIsolationTests {
     /// the await would hang the suite instead of failing. Race it against a
     /// deadline. A timeout throws a distinct error, so it can never pass for
     /// the expected server error in the `throws:` expectations below.
+    ///
+    /// The race must be unstructured: a task group's scope exit waits for
+    /// the child awaiting `task.value` to actually finish, and cancelling
+    /// the group does not cancel the outer unstructured task, so a group
+    /// "deadline" never fires when the awaited task itself never completes.
+    /// Here both sides run as unstructured tasks into a resume-once gate;
+    /// the loser is discarded. An abandoned task needs no cancellation —
+    /// its underlying request still carries the session's own timeout.
     private static func awaitReply<T: Sendable>(_ task: Task<T, Error>) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await task.value }
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                throw DeferredReplyTimeout()
+        try await withCheckedThrowingContinuation { continuation in
+            let gate = ResumeOnce<T>(continuation)
+            Task {
+                do { gate.resume(returning: try await task.value) }
+                catch { gate.resume(throwing: error) }
             }
-            let value = try await group.next()!
-            group.cancelAll()
-            return value
+            Task {
+                try? await Task.sleep(for: .seconds(10))
+                gate.resume(throwing: DeferredReplyTimeout())
+            }
         }
     }
 

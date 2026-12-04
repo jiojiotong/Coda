@@ -185,9 +185,10 @@ private func fixtureAPI() -> QQMusicAPI {
         let result = try #require(try await api.songURLResult(songmid: first, mediaMid: "M\(first)", quality: .hires))
         // Every RS01 file was refused, so the fallback is decided as soon as the
         // post-refusal grace (1 s) lapses: the hanging host's probes are abandoned,
-        // not waited out. (A task-group race used to sit out the session's 20 s
-        // request timeout for them, because a group cannot exit while a child
-        // task is still in flight.) Loose bound: the full suite runs under load.
+        // not waited out. (A task-group race used to sit out each hanging probe's
+        // own load — its 6 s idle timeout, resettable by trickling data — because
+        // a group cannot exit while a child task is still in flight.) Loose
+        // bound: the full suite runs under load.
         #expect(Date().timeIntervalSince(started) < 10)
         #expect(result.br == "F000")
         #expect(result.url.contains("good.stream.qqmusic.qq.com"))
