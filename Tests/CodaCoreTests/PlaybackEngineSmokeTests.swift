@@ -475,6 +475,20 @@ private func pollPosition(_ engine: PlaybackEngine, deck: Deck, past target: Tim
     return last
 }
 
+/// Poll a deck's effect rate until `condition` holds or `timeout` passes,
+/// returning the last sampled rate either way.
+private func pollRate(_ engine: PlaybackEngine, deck: Deck, timeout: TimeInterval,
+                      until condition: (Float) -> Bool) -> Float {
+    let deadline = Date().addingTimeInterval(timeout)
+    var last: Float = 1
+    while Date() < deadline {
+        last = engine.effectSnapshot(of: deck).rate
+        if condition(last) { return last }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    return last
+}
+
 // MARK: - Tests
 
 @Suite("PlaybackEngineSmoke", .serialized)
@@ -2060,8 +2074,11 @@ struct PlaybackEngineSmokeTests {
 
             engine.play(deck: .a, from: 2.0)
             engine.scheduleTransition(.plain(plan), from: .a, to: .b)
-            Thread.sleep(forTimeInterval: 1.2)
-            o.midRamp = engine.effectSnapshot(of: .a).rate
+            // Poll for the glide instead of a fixed sleep: under full-suite
+            // load the engine queue can start the ramp well after 1.2 s of
+            // wall clock, and sampling then reads unity even though the
+            // glide runs fine moments later.
+            o.midRamp = pollRate(engine, deck: .a, timeout: 4) { $0 < 0.999 }
             // Back to the top of the track: nowhere near the ramp window, so
             // the deck must be plainly at unity again.
             engine.seek(deck: .a, to: 0.2)
@@ -2071,8 +2088,7 @@ struct PlaybackEngineSmokeTests {
             // Same again, ended with a cancel instead.
             engine.play(deck: .a, from: 2.0)
             engine.scheduleTransition(.plain(plan), from: .a, to: .b)
-            Thread.sleep(forTimeInterval: 1.2)
-            o.midRampAgain = engine.effectSnapshot(of: .a).rate
+            o.midRampAgain = pollRate(engine, deck: .a, timeout: 4) { $0 < 0.999 }
             engine.cancelScheduledTransition()
             Thread.sleep(forTimeInterval: 0.3)
             o.afterCancel = engine.effectSnapshot(of: .a).rate
