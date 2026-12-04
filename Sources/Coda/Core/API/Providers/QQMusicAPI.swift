@@ -1061,7 +1061,7 @@ final class QQMusicAPI {
         let (stream, continuation) = AsyncStream<Event>.makeStream()
         var probeTasks: [Task<Void, Never>] = []
         for (index, candidate) in candidates.enumerated() {
-            probeTasks.append(Task {
+            probeTasks.append(Task(priority: .userInitiated) {
                 let probe = await self.probeAudioURL(candidate.url, cookie: cookie)
                 continuation.yield(.probe(index, probe))
             })
@@ -1072,7 +1072,7 @@ final class QQMusicAPI {
         var cutOff = false
         // 总截止从竞速开始就武装：没有节点拒绝时宽限永远不会触发，
         // 不能靠它封顶。两个截止都汇入同一个 .deadline 事件，取先到者。
-        let overallDeadlineTask = Task {
+        let overallDeadlineTask = Task(priority: .userInitiated) {
             try? await Task.sleep(for: .seconds(Self.probeOverallDeadline))
             continuation.yield(.deadline)
         }
@@ -1091,7 +1091,7 @@ final class QQMusicAPI {
                 outcomes.append(ProbeOutcome(candidate: candidates[index], kind: probe.kind))
                 if answered.count == candidates.count { break decision }
                 if probe.kind == .forbidden, graceTask == nil {
-                    graceTask = Task {
+                    graceTask = Task(priority: .userInitiated) {
                         try? await Task.sleep(for: .seconds(Self.probeGraceAfterRefusal))
                         continuation.yield(.deadline)
                     }
