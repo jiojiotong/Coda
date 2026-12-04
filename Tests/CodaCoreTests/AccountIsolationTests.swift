@@ -18,7 +18,11 @@ private final class DeferredAPIProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Self.state.set(self) }
-    override func stopLoading() {}
+    // A cancelled or timed-out load must not leave a stale registry entry:
+    // a later poll could pick it up and "finish" a request whose client is
+    // already gone, silently losing the reply (the same single-slot bug the
+    // ImageCache harness had). finish() already removes live entries.
+    override func stopLoading() { Self.state.remove(self) }
     func finish(token: String? = "old-session-returned-late", code: Int = 200) {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
             headerFields: token.map { ["Set-Cookie": "MUSIC_U=\($0); Path=/; Secure"] })!
@@ -29,8 +33,28 @@ private final class DeferredAPIProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
+private struct DeferredReplyTimeout: Error {}
+
 @Suite("Account response isolation", .serialized)
 struct AccountIsolationTests {
+    /// The deferred reply is delivered by hand via `finish`, so awaiting the
+    /// request task has no deadline of its own: if a delivery is ever lost,
+    /// the await would hang the suite instead of failing. Race it against a
+    /// deadline. A timeout throws a distinct error, so it can never pass for
+    /// the expected server error in the `throws:` expectations below.
+    private static func awaitReply<T: Sendable>(_ task: Task<T, Error>) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await task.value }
+            group.addTask {
+                try await Task.sleep(for: .seconds(10))
+                throw DeferredReplyTimeout()
+            }
+            let value = try await group.next()!
+            group.cancelAll()
+            return value
+        }
+    }
+
     @Test(arguments: [200, 301, 500])
     func serverLogoutUsesAnIsolatedSessionAndSurfacesFailures(code: Int) async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -49,8 +73,8 @@ struct AccountIsolationTests {
         #expect(usesOldSession)
         liveClient.setCookies(["MUSIC_U": "synthetic-new"])
         pending.finish(code: code)
-        if code == 200 { try await logout.value }
-        else { await #expect(throws: NeteaseAPIError.self) { try await logout.value } }
+        if code == 200 { try await Self.awaitReply(logout) }
+        else { await #expect(throws: NeteaseAPIError.self) { try await Self.awaitReply(logout) } }
         let keptNewSession = liveClient.cookie(named: "MUSIC_U") == "synthetic-new"
         let ignoredResponseCookie = logoutClient.cookie(named: "MUSIC_U") == "synthetic-old"
         #expect(keptNewSession && ignoredResponseCookie)
@@ -82,7 +106,7 @@ struct AccountIsolationTests {
         for _ in 0..<200 where DeferredAPIProtocol.state.get() == nil { try await Task.sleep(for: .milliseconds(5)) }
         let reply = try #require(DeferredAPIProtocol.state.get())
         reply.finish(token: "synthetic-rejected", code: 301)
-        _ = try await refreshing.value
+        _ = try await Self.awaitReply(refreshing)
         #expect(client.authenticationFingerprint != before)
     }
 
@@ -100,12 +124,12 @@ struct AccountIsolationTests {
         if carriesSession {
             // A late login reply for another session must not be taken as this one's.
             pending.finish()
-            await #expect(throws: CancellationError.self) { _ = try await request.value }
+            await #expect(throws: CancellationError.self) { _ = try await Self.awaitReply(request) }
         } else {
             // Plain data from before the login is not the new account's, but it
             // is not stale either: the page that asked can still show it.
             pending.finish(token: nil)
-            #expect(try await !request.value.isEmpty)
+            #expect(try await !Self.awaitReply(request).isEmpty)
         }
         #expect(client.cookie(named: "MUSIC_U") == "synthetic-session-a")
     }
@@ -124,7 +148,7 @@ struct AccountIsolationTests {
         try client.clearAuthCookies()
         if switchAccount { client.setCookies(["MUSIC_U": "synthetic-session-b"]) }
         pending.finish()
-        await #expect(throws: CancellationError.self) { _ = try await request.value }
+        await #expect(throws: CancellationError.self) { _ = try await Self.awaitReply(request) }
         let reloaded = NeteaseClient(cookieDirectory: root)
         // Check a Boolean so assertion diagnostics never echo cookie material.
         let expected = switchAccount ? "synthetic-session-b" : nil
@@ -151,11 +175,11 @@ struct AccountIsolationTests {
         let renewed = try #require(DeferredAPIProtocol.state.get("/eapi/login/token/refresh"))
         #expect(renewed.request.value(forHTTPHeaderField: "Cookie")?.contains("__coda_session_binding") == false)
         renewed.finish(token: "synthetic-renewed")
-        _ = try await refresh.value
+        _ = try await Self.awaitReply(refresh)
         #expect(client.authenticationFingerprint == binding)
         #expect(snapshot.load(fingerprint: client.authenticationFingerprint)?.likedTrackIDs == [42])
         oldReply.finish(token: "synthetic-before")
-        _ = try await older.value
+        _ = try await Self.awaitReply(older)
         let keptRenewedToken = client.cookie(named: "MUSIC_U") == "synthetic-renewed"
         #expect(keptRenewedToken)
         let reopened = NeteaseClient(cookieDirectory: root, configuration: configuration)
@@ -166,7 +190,7 @@ struct AccountIsolationTests {
         let restartedRequest = try #require(DeferredAPIProtocol.state.get())
         #expect(restartedRequest.request.value(forHTTPHeaderField: "Cookie")?.contains("__coda_session_binding") == false)
         restartedRequest.finish(token: "synthetic-renewed")
-        _ = try await afterRestart.value
+        _ = try await Self.awaitReply(afterRestart)
         reopened.setCookies(["MUSIC_U": "different-login"])
         #expect(snapshot.load(fingerprint: reopened.authenticationFingerprint) == nil)
     }
