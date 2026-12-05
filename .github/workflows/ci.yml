@@ -13,8 +13,10 @@ concurrency:
 
 jobs:
   build-and-test:
+    # The macos-15 pool also starved on the evening of 2026-12-03 (repeated
+    # 15-min queue cancellations with zero steps allocated), so back to macos-26.
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -22,7 +24,7 @@ jobs:
         run: swift build
 
       - name: Test
-        run: swift test
+        run: bash Scripts/ci-test-watchdog.sh
 
       # Same invocation as release.yml, minus signing / notarization: the
       # script's own ad-hoc signature is all an unsigned build gets.

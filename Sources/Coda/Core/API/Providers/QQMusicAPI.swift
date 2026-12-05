@@ -35,6 +35,11 @@ final class QQMusicAPI {
         self.authentication = authentication
         let config = configuration ?? URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 20
+        // timeoutIntervalForRequest 是空闲超时，会被到达的数据重置：慢速滴流
+        // 的节点可以把一次加载拖到远超空闲上限。resource 上限给整个加载封顶，
+        // 取大于空闲上限的 30s，只截断永不完成的滴流，不误伤慢但正常的接口；
+        // 探测竞速的判定另有更短的总截止（probeOverallDeadline）。
+        config.timeoutIntervalForResource = 30
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.httpCookieStorage = nil
@@ -1029,49 +1034,85 @@ final class QQMusicAPI {
     /// 而真实可用的节点通常几十毫秒就返回 206。
     static let probeGraceAfterRefusal: TimeInterval = 1.0
 
+    /// 竞速的总截止，从竞速开始计时，与拒绝后的宽限并存、取先到者。单个 probe
+    /// 的 request.timeoutInterval=6 是空闲超时：黑洞节点会在 6s 被它终止，但慢速
+    /// 滴流会不断重置空闲计时、把 probe 拖到远超 6s（session 的 resource 上限
+    /// 30s 只是兜底）。若没有总截止、且始终没有节点明确拒绝（例如 remembered
+    /// host 单节点滴流、或其余节点全是 indeterminate），竞速会无限等下去。
+    /// 取 8s：给能在自身 6s 空闲预算内答完的慢节点留出余量，同时把判定封顶。
+    static let probeOverallDeadline: TimeInterval = 8.0
+
     /// 并发探测，返回第一个确认可播的候选。有节点拒绝后，剩余节点只等 `probeGraceAfterRefusal`；
-    /// 被截断的节点记为慢节点，接下来一段时间不再探测。
+    /// 无论如何判定不超过 `probeOverallDeadline`。被截断的节点记为慢节点，
+    /// 接下来一段时间不再探测。
+    ///
+    /// 探测跑在非结构化任务里、结果经 AsyncStream 汇入：判定一旦做出（有人可播、
+    /// 全部答完、宽限截止或总截止）本函数立即返回，不等还没答复的节点。不能用
+    /// task group：group 的作用域退出必须等所有子任务真正结束，`cancelAll` 只是
+    /// 请求，一个迟迟不答复的节点（真实 CDN 黑洞/滴流，或测试里永不回调的
+    /// URLProtocol）会把整个判定拖到它自己的加载结束为止——probe 的 6s 只是
+    /// 空闲超时、会被到达的数据重置，实测一次带挂起节点的回退花了 23s，而判定
+    /// 本身在宽限到期时就已做出。被放弃的探测会收到取消、迟到的结果被丢弃；
+    /// 被截断的节点已记入慢节点名单，不会被马上重试。
     private func raceProbes(_ candidates: [ProbeCandidate], cookie: String) async
         -> (winner: (candidate: ProbeCandidate, probe: AudioProbe)?, outcomes: [ProbeOutcome]) {
         guard !candidates.isEmpty else { return (nil, []) }
         enum Event: Sendable { case probe(Int, AudioProbe), deadline }
-        let grace = UInt64(Self.probeGraceAfterRefusal * 1_000_000_000)
-        return await withTaskGroup(of: Event.self) { group in
-            for (index, candidate) in candidates.enumerated() {
-                group.addTask { .probe(index, await self.probeAudioURL(candidate.url, cookie: cookie)) }
-            }
-            var outcomes: [ProbeOutcome] = []
-            var answered = Set<Int>()
-            var deadlineArmed = false
-            for await event in group {
-                switch event {
-                case .deadline:
-                    group.cancelAll()
-                    let stalled = candidates.indices.filter { !answered.contains($0) }.compactMap { candidates[$0].base }
-                    slowHosts.mark(stalled)
-                    return (nil, outcomes)
-                case .probe(let index, let probe):
-                    answered.insert(index)
-                    if probe.kind == .playable {
-                        group.cancelAll()
-                        return ((candidates[index], probe), outcomes)
-                    }
-                    outcomes.append(ProbeOutcome(candidate: candidates[index], kind: probe.kind))
-                    if answered.count == candidates.count {
-                        group.cancelAll()
-                        return (nil, outcomes)
-                    }
-                    if probe.kind == .forbidden, !deadlineArmed {
-                        deadlineArmed = true
-                        group.addTask {
-                            try? await Task.sleep(nanoseconds: grace)
-                            return .deadline
-                        }
+        let (stream, continuation) = AsyncStream<Event>.makeStream()
+        var probeTasks: [Task<Void, Never>] = []
+        for (index, candidate) in candidates.enumerated() {
+            probeTasks.append(Task(priority: .userInitiated) {
+                let probe = await self.probeAudioURL(candidate.url, cookie: cookie)
+                continuation.yield(.probe(index, probe))
+            })
+        }
+        var outcomes: [ProbeOutcome] = []
+        var answered = Set<Int>()
+        var winner: (candidate: ProbeCandidate, probe: AudioProbe)?
+        var cutOff = false
+        // 总截止从竞速开始就武装：没有节点拒绝时宽限永远不会触发，
+        // 不能靠它封顶。两个截止都汇入同一个 .deadline 事件，取先到者。
+        let overallDeadlineTask = Task(priority: .userInitiated) {
+            try? await Task.sleep(for: .seconds(Self.probeOverallDeadline))
+            continuation.yield(.deadline)
+        }
+        var graceTask: Task<Void, Never>?
+        decision: for await event in stream {
+            switch event {
+            case .deadline:
+                cutOff = true
+                break decision
+            case .probe(let index, let probe):
+                answered.insert(index)
+                if probe.kind == .playable {
+                    winner = (candidates[index], probe)
+                    break decision
+                }
+                outcomes.append(ProbeOutcome(candidate: candidates[index], kind: probe.kind))
+                if answered.count == candidates.count { break decision }
+                if probe.kind == .forbidden, graceTask == nil {
+                    graceTask = Task(priority: .userInitiated) {
+                        try? await Task.sleep(for: .seconds(Self.probeGraceAfterRefusal))
+                        continuation.yield(.deadline)
                     }
                 }
             }
-            return (nil, outcomes)
         }
+        // 判定已做出：还没答复的探测就地放弃。只有被截止截断的才记慢节点；
+        // 已有赢家时放弃的只是慢于赢家，不算坏节点（与旧实现一致：旧代码也
+        // 只在 deadline 分支标记）。
+        if cutOff {
+            let stalled = candidates.indices.filter { !answered.contains($0) }
+                .compactMap { candidates[$0].base }
+            slowHosts.mark(stalled)
+        }
+        overallDeadlineTask.cancel()
+        graceTask?.cancel()
+        for (index, task) in probeTasks.enumerated() where !answered.contains(index) {
+            task.cancel()
+        }
+        continuation.finish()
+        return (winner, outcomes)
     }
 
     /// 在交给 AVPlayer 前验证 CDN，避免 purl 非空但实际 404 的假成功地址。

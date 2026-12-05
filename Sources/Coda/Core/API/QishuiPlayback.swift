@@ -17,6 +17,11 @@ extension QishuiMusicAPI {
     private static let signerToken = "b356ad402bc31ee9e5a99cfdbf41eaa39961a562251c3359"
     private static let trackPath = "/luna/pc/track_v2"
     private static let mediaV2Path = "/luna/media_v2"
+    /// Account-wide pay entitlement ("看广告免费听" lands here as
+    /// `benefit_base.play_entitlement.expire_at`). POST with
+    /// `{"includes": [...]}`; see 汽水音乐 21.9.0
+    /// `CommerceInfoApi` / `CommerceInfoIncludeKey`.
+    private static let commerceInfoPath = "/luna/commerce/v2/commerce_info"
     
     struct PlaybackResource: Sendable {
         let url: String
@@ -547,6 +552,59 @@ extension QishuiMusicAPI {
     return (body, diag)
 }
 
+    /// Account pay entitlement, i.e. what "看广告免费听" grants.
+    ///
+    /// The ad itself is served by 穿山甲 and the reward is confirmed
+    /// server-to-server, so a third-party client can never mint one. What it
+    /// *can* do is read the entitlement the account already earned in the
+    /// official app and play inside its window — no `track_param` needed.
+    struct PlayEntitlement: Sendable {
+        /// `benefit_base.play_entitlement.expire_at` (seconds); nil when the
+        /// server did not return one.
+        let expireAt: TimeInterval?
+        /// `incentive.available` — whether another ad reward is claimable now.
+        let adAvailable: Bool?
+        /// `incentive.cooldown_end_time` — when the next ad reward unlocks.
+        let cooldownEnd: TimeInterval?
+        let diag: String
+
+        var isActive: Bool {
+            guard let expireAt else { return false }
+            return expireAt > Date().timeIntervalSince1970
+        }
+    }
+
+    /// Reads `/luna/commerce/v2/commerce_info`. Never throws: playback must
+    /// keep working when the entitlement read fails.
+    func playEntitlement() async -> PlayEntitlement {
+        do {
+            let (body, diag) = try await signedAppRequest(path: Self.commerceInfoPath, payload: [
+                "includes": ["benefit_base", "incentive"],
+            ])
+            guard let body else {
+                return .init(expireAt: nil, adAvailable: nil, cooldownEnd: nil, diag: "commerce_info 空响应(\(diag))")
+            }
+            let benefit = body["benefit_base"] as? [String: Any] ?? [:]
+            let play = benefit["play_entitlement"] as? [String: Any]
+                ?? benefit["playEntitlement"] as? [String: Any] ?? [:]
+            let incentive = body["incentive"] as? [String: Any] ?? [:]
+            var expireAt = Self.number(play["expire_at"] ?? play["expireAt"])
+            if expireAt > 10_000_000_000 { expireAt /= 1000 }
+            var cooldown = Self.number(incentive["cooldown_end_time"] ?? incentive["cooldownEndTime"])
+            if cooldown > 10_000_000_000 { cooldown /= 1000 }
+            let available = incentive["available"] as? Bool
+            let keys = ["benefit_base", "incentive"].filter { body[$0] != nil }.joined(separator: ",")
+            return .init(
+                expireAt: expireAt > 0 ? expireAt : nil,
+                adAvailable: available,
+                cooldownEnd: cooldown > 0 ? cooldown : nil,
+                diag: "commerce_info keys=\(keys.isEmpty ? "无" : keys) expire=\(expireAt > 0 ? "有" : "无") ad=\(available.map { String($0) } ?? "未知")")
+        } catch {
+            if error is CancellationError { return .init(expireAt: nil, adAvailable: nil, cooldownEnd: nil, diag: "commerce_info 取失败") }
+            return .init(expireAt: nil, adAvailable: nil, cooldownEnd: nil, diag: "commerce_info 取失败(\(Self.probeErrorText(error)))")
+        }
+    }
+
 /// `media_v2` playback path (B5): the official app's free
     /// limited-free route. Returns the streams plus the two probe strings
     /// for `recordPlaybackProbe` (the caller records them). Never records
@@ -563,6 +621,10 @@ extension QishuiMusicAPI {
         // only a preview, retries once with its param (the app backfill
         // loop). Structure only in probes; sign forwarded, never logged.
         var diags: [String] = []
+        // Read the account's pay entitlement first: when it is active the
+        // official app plays normally and never touches limited-free params.
+        let entitlement = await playEntitlement()
+        diags.append("权益 \(entitlement.diag)")
         var checkContext: String?
         var param: [String: Any]?
         var query = ""
@@ -603,24 +665,37 @@ extension QishuiMusicAPI {
         } else {
             diags.append("search=无query跳过")
         }
-        var attempts: [(label: String, trackParam: [String: Any])] = []
+        // Official app order (verified against 汽水音乐 21.9.0's
+        // `MediaRepo.W` + `NetMediaRequest`): a normal play sends NO
+        // `track_param` at all and does add `video_param.enable_dash`.
+        // `limited_free_param` belongs to the new-user / cold-start
+        // limited-free path (`LimitConfig.LimitedFreeScene` only has
+        // Disabled / DiversionColdStart / NewUserWithoutLogin), so it is
+        // tried last instead of first. An ad-reward unlock is an account
+        // `play_entitlement.expire_at` — it needs no param either.
+        var attempts: [(label: String, trackParam: [String: Any]?)] = [("A官方普通", nil)]
         if let param {
-            attempts.append(("A带param", ["limited_free_param": param]))
-            attempts.append(("Bparam=null", ["limited_free_param": NSNull()]))
-        } else {
-            attempts.append(("Aparam=null", ["limited_free_param": NSNull()]))
+            attempts.append(("B带param", ["limited_free_param": param]))
         }
-        attempts.append(("C无param键", [:]))
+        attempts.append(("Cparam=null", ["limited_free_param": NSNull()]))
         var body: [String: Any]?
         var appDiag = ""
         for attempt in attempts {
-            var mediaItem: [String: Any] = ["id": trackID, "type": "track", "track_param": attempt.trackParam]
+            var mediaItem: [String: Any] = [
+                "id": trackID,
+                "type": "track",
+                "video_param": ["enable_dash": false],
+            ]
+            if let trackParam = attempt.trackParam {
+                mediaItem["track_param"] = trackParam
+            }
             if let checkContext, !checkContext.isEmpty {
                 mediaItem["check_context"] = checkContext
             }
             let (b, d) = try await signedAppRequest(path: Self.mediaV2Path, payload: [
                 "media": [mediaItem],
                 "scene": "load_complete_entity_when_player_play",
+                "scene_name": "player_play",
                 "queue_type": "search_one_track",
             ])
             diags.append("\(attempt.label) \(d)")

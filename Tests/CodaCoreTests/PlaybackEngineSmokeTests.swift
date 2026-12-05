@@ -475,6 +475,20 @@ private func pollPosition(_ engine: PlaybackEngine, deck: Deck, past target: Tim
     return last
 }
 
+/// Poll a deck's effect rate until `condition` holds or `timeout` passes,
+/// returning the last sampled rate either way.
+private func pollRate(_ engine: PlaybackEngine, deck: Deck, timeout: TimeInterval,
+                      until condition: (Float) -> Bool) -> Float {
+    let deadline = Date().addingTimeInterval(timeout)
+    var last: Float = 1
+    while Date() < deadline {
+        last = engine.effectSnapshot(of: deck).rate
+        if condition(last) { return last }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    return last
+}
+
 // MARK: - Tests
 
 @Suite("PlaybackEngineSmoke", .serialized)
@@ -2060,8 +2074,11 @@ struct PlaybackEngineSmokeTests {
 
             engine.play(deck: .a, from: 2.0)
             engine.scheduleTransition(.plain(plan), from: .a, to: .b)
-            Thread.sleep(forTimeInterval: 1.2)
-            o.midRamp = engine.effectSnapshot(of: .a).rate
+            // Poll for the glide instead of a fixed sleep: under full-suite
+            // load the engine queue can start the ramp well after 1.2 s of
+            // wall clock, and sampling then reads unity even though the
+            // glide runs fine moments later.
+            o.midRamp = pollRate(engine, deck: .a, timeout: 4) { $0 < 0.999 }
             // Back to the top of the track: nowhere near the ramp window, so
             // the deck must be plainly at unity again.
             engine.seek(deck: .a, to: 0.2)
@@ -2071,8 +2088,7 @@ struct PlaybackEngineSmokeTests {
             // Same again, ended with a cancel instead.
             engine.play(deck: .a, from: 2.0)
             engine.scheduleTransition(.plain(plan), from: .a, to: .b)
-            Thread.sleep(forTimeInterval: 1.2)
-            o.midRampAgain = engine.effectSnapshot(of: .a).rate
+            o.midRampAgain = pollRate(engine, deck: .a, timeout: 4) { $0 < 0.999 }
             engine.cancelScheduledTransition()
             Thread.sleep(forTimeInterval: 0.3)
             o.afterCancel = engine.effectSnapshot(of: .a).rate
@@ -2319,8 +2335,22 @@ struct PlaybackEngineSmokeTests {
             engine.outputVolume = 0
             engine.play(deck: .a, from: 2.6)
             engine.scheduleTransition(.plain(plan), from: .a, to: .b)
-            Thread.sleep(forTimeInterval: 1.2)
-            o.midRamp = engine.effectSnapshot(of: .a).rate
+            // The glide is a function of the *rendered* position — it starts
+            // at 2.7, just 0.1s of source past the 2.6 start — and this
+            // suite's own probe notes that CI outputs can run well under
+            // real time, so a fixed wall-clock sleep can sample before the
+            // render clock has carried the deck into the ramp at all (the
+            // rate is then a truthful 1.0). Poll the rate itself, the way
+            // the rest of this file polls positions: the wait ends the
+            // moment the glide is observably running, and if it never runs
+            // the recorded rate stays 1.0 and the expectation below fails.
+            let midDeadline = Date().addingTimeInterval(10)
+            var midRate = engine.effectSnapshot(of: .a).rate
+            while midRate >= 0.999, Date() < midDeadline {
+                Thread.sleep(forTimeInterval: 0.05)
+                midRate = engine.effectSnapshot(of: .a).rate
+            }
+            o.midRamp = midRate
             // Play past the out point, where the plan is dropped.
             _ = pollPosition(engine, deck: .a, past: 5.6, timeout: 8)
             Thread.sleep(forTimeInterval: 0.5)
