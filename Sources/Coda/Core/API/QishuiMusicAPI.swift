@@ -102,10 +102,29 @@ final class QishuiMusicAPI: ObservableObject {
         }
     }
 
+    private static func configuredValue(environmentKey: String, infoKey: String) -> String {
+        let environmentValue = ProcessInfo.processInfo.environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !environmentValue.isEmpty { return environmentValue }
+        let bundledValue = (Bundle.main.object(forInfoDictionaryKey: infoKey) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // An unexpanded $(BUILD_SETTING) is what local builds produce when the
+        // private IPA workflow is not used; never treat it as a real value.
+        return bundledValue.contains("$(") ? "" : bundledValue
+    }
+
+    private static func isAllowedSignerURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if scheme == "https" { return true }
+        guard scheme == "http" else { return false }
+        // The legacy signer is HTTP-only. Keep the exception narrow: no other
+        // clear-text host is accepted, and the port is part of the allowlist.
+        return ["localhost", "127.0.0.1", "::1"].contains(host)
+            || (host == "103.236.75.83" && url.port == 8899)
+    }
+
     static func configuredSignerURL() -> URL? {
-        let value = ProcessInfo.processInfo.environment["CODA_QISHUI_SIGNER_URL"] ?? ""
-        guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
-              (scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(url.host?.lowercased() ?? ""))) else { return nil }
+        let value = configuredValue(environmentKey: "CODA_QISHUI_SIGNER_URL", infoKey: "CodaQishuiSignerURL")
+        guard let url = URL(string: value), isAllowedSignerURL(url) else { return nil }
         return url
     }
 
@@ -113,14 +132,13 @@ final class QishuiMusicAPI: ObservableObject {
     static let signerTokenCredentialKey = "qishui.signer.token"
 
     static func configuredSignerToken() -> String? {
-        let value = ProcessInfo.processInfo.environment["CODA_QISHUI_SIGNER_TOKEN"] ?? ""
+        let value = configuredValue(environmentKey: "CODA_QISHUI_SIGNER_TOKEN", infoKey: "CodaQishuiSignerToken")
         return value.isEmpty ? nil : value
     }
 
     static func storedSignerURL() -> URL? {
         guard let value = ProviderCredentialDefaults.shared.string(forKey: signerURLCredentialKey),
-              let url = URL(string: value), let scheme = url.scheme?.lowercased(),
-              scheme == "https", url.user == nil, url.password == nil, url.host?.isEmpty == false else { return nil }
+              let url = URL(string: value), isAllowedSignerURL(url) else { return nil }
         return url
     }
 
@@ -131,13 +149,12 @@ final class QishuiMusicAPI: ObservableObject {
 
     var activeSignerURL: URL? { signerURLOverride ?? Self.storedSignerURL() ?? Self.configuredSignerURL() }
     var activeSignerToken: String? { signerTokenOverride ?? Self.storedSignerToken() ?? Self.configuredSignerToken() }
-    var savedSignerURLString: String { Self.storedSignerURL()?.absoluteString ?? "" }
+    var savedSignerURLString: String { Self.storedSignerURL()?.absoluteString ?? Self.configuredSignerURL()?.absoluteString ?? "" }
     var hasSignerConfiguration: Bool { activeSignerURL != nil && activeSignerToken != nil }
 
     func configureSigner(urlString: String, token: String?) throws {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-              url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
-              url.host?.isEmpty == false else { throw QishuiError.signerFailed }
+              Self.isAllowedSignerURL(url) else { throw QishuiError.signerFailed }
         if let token, !token.isEmpty {
             guard ProviderCredentialDefaults.shared.set(token, forKey: Self.signerTokenCredentialKey) else {
                 throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)

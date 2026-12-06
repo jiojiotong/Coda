@@ -32,6 +32,27 @@
     <string>$(CODA_REPOSITORY)</string>
     <key>CodaDeveloperName</key>
     <string>$(CODA_DEVELOPER_NAME)</string>
+    <!-- The IPA workflow expands these from private build settings. Local and
+         public source builds leave them empty and fall back to Settings. -->
+    <key>CodaQishuiSignerURL</key>
+    <string>$(CODA_QISHUI_SIGNER_URL)</string>
+    <key>CodaQishuiSignerToken</key>
+    <string>$(CODA_QISHUI_SIGNER_TOKEN)</string>
+    <!-- The legacy private signer is HTTP-only. Keep the ATS exception scoped to
+         its exact host and port; the app also validates this allowlist. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>103.236.75.83</key>
+            <dict>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+                <key>NSIncludesSubdomains</key>
+                <false/>
+            </dict>
+        </dict>
+    </dict>
     <!-- CarPlay is deliberately absent from this file. UISupportsCarPlay and the
          CPTemplateApplicationSceneSessionRoleApplication scene declaration are injected
          into a generated copy of this plist by `make configure-carplay`, because the
