@@ -13,7 +13,10 @@ set -u
 LOG="$(mktemp -t coda-test-log)"
 SILENCE_LIMIT=600
 
-swift test >"$LOG" 2>&1 &
+# Swift Testing's audio suites share CoreAudio process state. Run the complete
+# test product serially so a suite cannot tear down an AVAudioEngine while
+# another suite is starting one.
+swift test --num-workers 1 >"$LOG" 2>&1 &
 TEST_PID=$!
 
 # Stream the log so the CI page still shows live progress.
