@@ -116,7 +116,7 @@ struct MusicAccountsSection: View {
             Section("汽水安全签名服务") {
                 Text(qishui.hasSignerConfiguration ? "已配置 HTTPS 签名服务" : "未配置：汽水完整播放需要签名服务")
                     .font(.caption)
-                    .foregroundStyle(qishui.hasSignerConfiguration ? .secondary : .orange)
+                    .foregroundStyle(qishui.hasSignerConfiguration ? Color.secondary : Color.orange)
                 TextField("HTTPS 签名地址", text: $signerURLInput)
                 SecureField("Bearer Token（留空保持原值）", text: $signerTokenInput)
                 HStack {
