@@ -1968,7 +1968,7 @@ final class KugouMusicAPI {
     }
 
     private func legacyCommentJSON(childrenID: String, page: Int, limit: Int) async throws -> [String: Any] {
-        var components = URLComponents(string: "http://m.comment.service.kugou.com/index.php")!
+        var components = URLComponents(string: "https://m.comment.service.kugou.com/index.php")!
         components.queryItems = [
             URLQueryItem(name: "r", value: "commentsv2/getCommentWithLike"),
             URLQueryItem(name: "childrenid", value: childrenID),
@@ -2366,7 +2366,7 @@ final class KugouMusicAPI {
         guard !authorization.isEmpty else { throw ProviderRequestError.unknown("酷狗云盘上传失败：获取上传授权") }
 
         try Task.checkCancellation()
-        let initiate = try await request("/v2/multipart/initiate/music", baseURL: "http://bssulbig.kugou.com", method: "POST",
+        let initiate = try await request("/v2/multipart/initiate/music", baseURL: "https://bssulbig.kugou.com", method: "POST",
             params: signed(["bucket": bucket, "filename": filename, "ssl": "1", "extendname": file.ext, "authorization": authorization]),
             body: nil, headers: headers(["Authorization": authorization]))
         let initData = try stageData(initiate, "初始化上传")
