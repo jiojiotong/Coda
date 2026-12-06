@@ -12,9 +12,9 @@ final class QishuiNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
 
 extension QishuiMusicAPI {
     private static let browserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
-    // SodaM f43a22b’s public default signer (crates/sodam-core/src/config.rs).
-    private static let signerURL = URL(string: "http://103.236.75.83:8899/sign")!
-    private static let signerToken = "b356ad402bc31ee9e5a99cfdbf41eaa39961a562251c3359"
+    // The signer URL and token are supplied by the owning QishuiMusicAPI
+    // instance. Remote signers must use HTTPS; HTTP is accepted only for an
+    // explicit loopback signer used by a developer on the same machine.
     private static let trackPath = "/luna/pc/track_v2"
     private static let mediaV2Path = "/luna/media_v2"
     /// Account-wide pay entitlement ("看广告免费听" lands here as
@@ -403,10 +403,11 @@ extension QishuiMusicAPI {
             headers["Content-Type"] = "application/json; charset=utf-8"
             headers["X-SS-STUB"] = bytes.md5Hex().uppercased()
         }
-        var sign = URLRequest(url: Self.signerURL, timeoutInterval: 10)
+        guard let signerURL = activeSignerURL, let signerToken = activeSignerToken else { throw QishuiError.signerFailed }
+        var sign = URLRequest(url: signerURL, timeoutInterval: 10)
         sign.httpMethod = "POST"
         sign.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        sign.setValue("Bearer " + Self.signerToken, forHTTPHeaderField: "Authorization")
+        sign.setValue("Bearer " + signerToken, forHTTPHeaderField: "Authorization")
         sign.httpBody = try JSONSerialization.data(withJSONObject: [
             "url": components.url!.absoluteString, "method": method, "body": bytes.map { String(decoding: $0, as: UTF8.self) } ?? "",
             "headers": headers, "ts_ms": timestamp
@@ -477,8 +478,8 @@ extension QishuiMusicAPI {
         "aid": "8478",
         "app_name": "luna",
         "device_platform": "android",
-        "version_code": "100218030",
-        "version_name": "21.8.0",
+        "version_code": "100219030",
+        "version_name": "21.9.0",
         "channel": "appstore",
         "package": "com.luna.music",
         "ssmix": "a",
@@ -504,10 +505,11 @@ extension QishuiMusicAPI {
     if !cookie.isEmpty { headers["Cookie"] = cookie }
     headers["Content-Type"] = "application/json; charset=utf-8"
     headers["X-SS-STUB"] = bytes.md5Hex().uppercased()
-    var sign = URLRequest(url: Self.signerURL, timeoutInterval: 10)
+    guard let signerURL = activeSignerURL, let signerToken = activeSignerToken else { throw QishuiError.signerFailed }
+    var sign = URLRequest(url: signerURL, timeoutInterval: 10)
     sign.httpMethod = "POST"
     sign.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    sign.setValue("Bearer " + Self.signerToken, forHTTPHeaderField: "Authorization")
+    sign.setValue("Bearer " + signerToken, forHTTPHeaderField: "Authorization")
     sign.httpBody = try JSONSerialization.data(withJSONObject: [
         "url": components.url!.absoluteString, "method": method, "body": String(decoding: bytes, as: UTF8.self),
         "headers": headers, "ts_ms": timestamp
@@ -576,10 +578,10 @@ extension QishuiMusicAPI {
 
     /// Reads `/luna/commerce/v2/commerce_info`. Never throws: playback must
     /// keep working when the entitlement read fails.
-    func playEntitlement() async -> PlayEntitlement {
+    func playEntitlement() async throws -> PlayEntitlement {
         do {
             let (body, diag) = try await signedAppRequest(path: Self.commerceInfoPath, payload: [
-                "includes": ["benefit_base", "incentive"],
+                "includes": ["benefit_base", "incentive", "activity_free_vip", "PlayEntitlement"],
             ])
             guard let body else {
                 return .init(expireAt: nil, adAvailable: nil, cooldownEnd: nil, diag: "commerce_info 空响应(\(diag))")
@@ -600,7 +602,7 @@ extension QishuiMusicAPI {
                 cooldownEnd: cooldown > 0 ? cooldown : nil,
                 diag: "commerce_info keys=\(keys.isEmpty ? "无" : keys) expire=\(expireAt > 0 ? "有" : "无") ad=\(available.map { String($0) } ?? "未知")")
         } catch {
-            if error is CancellationError { return .init(expireAt: nil, adAvailable: nil, cooldownEnd: nil, diag: "commerce_info 取失败") }
+            if error is CancellationError { throw error }
             return .init(expireAt: nil, adAvailable: nil, cooldownEnd: nil, diag: "commerce_info 取失败(\(Self.probeErrorText(error)))")
         }
     }
@@ -623,7 +625,7 @@ extension QishuiMusicAPI {
         var diags: [String] = []
         // Read the account's pay entitlement first: when it is active the
         // official app plays normally and never touches limited-free params.
-        let entitlement = await playEntitlement()
+        let entitlement = try await playEntitlement()
         diags.append("权益 \(entitlement.diag)")
         var checkContext: String?
         var param: [String: Any]?
@@ -699,7 +701,16 @@ extension QishuiMusicAPI {
                 "queue_type": "search_one_track",
             ])
             diags.append("\(attempt.label) \(d)")
-            if let b { body = b; appDiag = d; break }
+            if let b {
+                let media = (b["media"] as? [[String: Any]])
+                    ?? ((b["data"] as? [String: Any])?["media"] as? [[String: Any]])
+                    ?? []
+                if media.contains(where: { Self.string($0["id"]) == trackID }) {
+                    body = b
+                    appDiag = d
+                    break
+                }
+            }
         }
         guard let body else {
             return ([], "media_v2空响应", diags.joined(separator: "; "))
@@ -710,19 +721,27 @@ extension QishuiMusicAPI {
         }
         if parsed.streams.isEmpty || parsed.previewOnly, let lf = parsed.limitedFree,
            let retryParam = Self.limitedFreeParam(from: lf) {
-            var mediaItem: [String: Any] = ["id": trackID, "type": "track", "track_param": ["limited_free_param": retryParam]]
+            var mediaItem: [String: Any] = [
+                "id": trackID, "type": "track",
+                "track_param": ["limited_free_param": retryParam],
+                "video_param": ["enable_dash": false],
+            ]
             if let checkContext, !checkContext.isEmpty {
                 mediaItem["check_context"] = checkContext
             }
             let (b2, d2) = try await signedAppRequest(path: Self.mediaV2Path, payload: [
                 "media": [mediaItem],
                 "scene": "load_complete_entity_when_player_play",
+                "scene_name": "player_play",
                 "queue_type": "search_one_track",
             ])
             diags.append("D回填 \(d2)")
             if let b2 {
                 let p2 = try await parseMediaV2(body: b2, trackID: trackID)
-                if p2.itemFound { parsed = p2; appDiag = d2 }
+                if p2.itemFound && (p2.streams.count > parsed.streams.count || (parsed.previewOnly && !p2.previewOnly)) {
+                    parsed = p2
+                    appDiag = d2
+                }
             }
         }
         let lfKeys = parsed.limitedFree.map { $0.keys.sorted().joined(separator: ",") } ?? ""
@@ -736,12 +755,15 @@ extension QishuiMusicAPI {
         let dataMedia = (body["data"] as? [String: Any])?["media"] as? [[String: Any]]
         let media = topMedia ?? dataMedia ?? []
         let hit = topMedia != nil ? "media" : (dataMedia != nil ? "data.media" : "none")
-        guard let item = media.first(where: { Self.string($0["id"]) == trackID }) ?? media.first else {
+        guard let item = media.first(where: { Self.string($0["id"]) == trackID }) else {
             return ([], hit, false, nil, false, false, "", "", "", false)
         }
         let entity = item["entity"] as? [String: Any] ?? [:]
-        let wrapper = entity["trackWrapper"] as? [String: Any]
-            ?? entity["track_wrapper"] as? [String: Any] ?? [:]
+        let wrapper = (entity["trackWrapper"] as? [String: Any])
+            ?? (entity["track_wrapper"] as? [String: Any])
+            ?? (item["trackWrapper"] as? [String: Any])
+            ?? (item["track_wrapper"] as? [String: Any])
+            ?? [:]
         let track = wrapper["track"] as? [String: Any] ?? [:]
         let limitedFree = wrapper["limitedFreeInfo"] as? [String: Any]
             ?? wrapper["limited_free_info"] as? [String: Any]
@@ -761,13 +783,23 @@ extension QishuiMusicAPI {
         let previewStartMS = Self.integer(Self.number(preview["start"]))
         let previewDurationMS = Self.integer(Self.number(preview["duration"]))
         let playableRange: [String: Any] = preview.isEmpty ? [:] : ["start": previewStartMS, "duration": previewDurationMS]
-        let trackDict: [String: Any] = ["duration": trackDurationMS, "playable_range": playableRange]
+        let trackDict: [String: Any] = ["duration": fullDuration, "playable_range": playableRange]
         let urlPlayerInfo = Self.string(playerInfo["urlPlayerInfo"] ?? playerInfo["url_player_info"])
         var expireAt = Self.number(playerInfo["expireAt"] ?? playerInfo["expire_at"])
         if expireAt > 10_000_000_000 { expireAt /= 1000 }
         let playerDict: [String: Any] = ["video_model": urlPlayerInfo, "expire_at": expireAt]
-        let streams = try Self.playbackResources(track: trackDict, player: playerDict, fullMS: fullDuration)
-        let limitedFreeFlag = (limitedFree?["limited_free"] as? Bool) ?? (limitedFree?["limitedFree"] as? Bool) ?? (limitedFree?["is_limited_free"] as? Bool) ?? false
+        let streams: [PlaybackResource]
+        do {
+            streams = try Self.playbackResources(track: trackDict, player: playerDict, fullMS: fullDuration)
+        } catch QishuiError.previewOnly {
+            // Keep the media item so the caller can retry with the server-issued
+            // limited-free parameter instead of treating a preview as a fatal
+            // parse error.
+            streams = []
+        } catch QishuiError.unavailable {
+            streams = []
+        }
+        let limitedFreeFlag = Self.boolean(limitedFree?["limited_free"] ?? limitedFree?["limitedFree"] ?? limitedFree?["is_limited_free"])
         let expired = expireAt > 0 && expireAt <= Date().timeIntervalSince1970
         let quality = streams.map(\.quality).first ?? ""
         let redacted: String = {
@@ -784,16 +816,19 @@ extension QishuiMusicAPI {
     /// entitlement fields. Structure only in diagnostics.
     private static func searchWrapper(in body: [String: Any], trackID: String) -> (checkContext: String?, limitedFreeParam: [String: Any]?, diag: String) {
         let groups = body["resultGroups"] as? [[String: Any]]
-            ?? (body["data"] as? [String: Any])?["resultGroups"] as? [[String: Any]] ?? []
+            ?? body["result_groups"] as? [[String: Any]]
+            ?? (body["data"] as? [String: Any])?["resultGroups"] as? [[String: Any]]
+            ?? (body["data"] as? [String: Any])?["result_groups"] as? [[String: Any]] ?? []
         var wrappers: [[String: Any]] = []
         for g in groups {
             for item in (g["data"] as? [[String: Any]] ?? []) {
-                if let w = (item["entity"] as? [String: Any])?["trackWrapper"] as? [String: Any] {
+                if let entity = item["entity"] as? [String: Any],
+                   let w = (entity["trackWrapper"] as? [String: Any]) ?? (entity["track_wrapper"] as? [String: Any]) {
                     wrappers.append(w)
                 }
             }
         }
-        guard let w = wrappers.first(where: { string(($0["track"] as? [String: Any])?["id"]) == trackID }) ?? wrappers.first else {
+        guard let w = wrappers.first(where: { string(($0["track"] as? [String: Any])?["id"]) == trackID }) else {
             return (nil, nil, "searchWrapper=无（共\(wrappers.count)个）")
         }
         let matched = string((w["track"] as? [String: Any])?["id"]) == trackID

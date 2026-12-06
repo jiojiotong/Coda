@@ -213,7 +213,7 @@ private final class QishuiFixture: URLProtocol, @unchecked Sendable {
                 #expect(request.httpMethod == "POST")
                 #expect(request.value(forHTTPHeaderField: "X-Helios") == "test-helios")
                 #expect(request.value(forHTTPHeaderField: "X-Medusa") == "test-medusa")
-                #expect(Self.body(request)["includes"] as? [String] == ["benefit_base", "incentive"])
+                #expect(Self.body(request)["includes"] as? [String] == ["benefit_base", "incentive", "activity_free_vip", "PlayEntitlement"])
                 result = ["benefit_base": ["play_entitlement": ["expire_at": 1_900_000_000]],
                           "incentive": ["available": false]]
             case "/luna/search/track":
@@ -330,7 +330,7 @@ private final class QishuiFixture: URLProtocol, @unchecked Sendable {
             case "/sign":
                 let json = Self.body(request)
                 let headers = json["headers"] as? [String: String]
-                #expect(request.url?.absoluteString == "http://103.236.75.83:8899/sign")
+                #expect(request.url?.absoluteString == "https://fixture.invalid/sign")
                 #expect(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
                 let target = (json["url"] as? String).flatMap(URL.init(string:))
                 // Two signed hosts exist: the PC host (signedPCRequest) and
@@ -410,7 +410,8 @@ struct QishuiMusicTests {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [QishuiFixture.self]
         configuration.httpAdditionalHeaders = ["X-Qishui-Fixture": mode]
-        return QishuiMusicAPI(configuration: configuration, now: now, usesSignedPassport: false, verificationHandler: verification)
+        return QishuiMusicAPI(configuration: configuration, now: now, usesSignedPassport: false, verificationHandler: verification,
+                              signerURL: URL(string: "https://fixture.invalid/sign"), signerToken: "fixture-token")
     }
     @Test func readsAccountHistoryAcrossPagesAndDeduplicatesTracks() async throws {
         let client = api()

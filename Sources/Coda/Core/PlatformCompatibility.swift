@@ -48,7 +48,7 @@ public enum Platform {
 
     public static var pasteboardString: String? { NSPasteboard.general.string(forType: .string) }
 
-    public static func copyToPasteboard(string: String) {
+    public static func copyToPasteboard(string: String, sensitive: Bool = false) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
     }
@@ -107,8 +107,15 @@ public enum Platform {
 
     public static var pasteboardString: String? { UIPasteboard.general.string }
 
-    public static func copyToPasteboard(string: String) {
-        UIPasteboard.general.string = string
+    public static func copyToPasteboard(string: String, sensitive: Bool = false) {
+        if sensitive {
+            UIPasteboard.general.setItems([[UIPasteboard.typePlainText: string]], options: [
+                .localOnly: true,
+                .expirationDate: Date().addingTimeInterval(300),
+            ])
+        } else {
+            UIPasteboard.general.string = string
+        }
     }
 
     public static var windowBackgroundColor: Color {
