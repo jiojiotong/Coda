@@ -31,7 +31,7 @@ jobs:
       - name: Build app (universal, unsigned)
         run: |
           ARCHES="arm64 x86_64" \
-            Scripts/build-app.sh release
+            bash Scripts/build-app.sh release
 
       - name: Build iOS app (unsigned)
         run: |
