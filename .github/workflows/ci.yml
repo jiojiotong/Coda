@@ -31,4 +31,16 @@ jobs:
       - name: Build app (universal, unsigned)
         run: |
           ARCHES="arm64 x86_64" \
-            Scripts/build-app.sh release
+            bash Scripts/build-app.sh release
+
+      - name: Build iOS app (unsigned)
+        run: |
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION="0.1.4" CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            build
+
+      - name: Run streaming playback harness
+        run: bash Scripts/test-streaming-playback.sh

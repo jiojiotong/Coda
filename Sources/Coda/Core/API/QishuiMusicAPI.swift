@@ -67,6 +67,8 @@ final class QishuiMusicAPI: ObservableObject {
     @Published private(set) var lastPlaybackProbe: QishuiPlaybackProbe?
     typealias VerificationHandler = ([String: Any]) async throws -> Void
     private let verificationHandler: VerificationHandler?
+    let signerURLOverride: URL?
+    let signerTokenOverride: String?
     @Published private(set) var verificationWebView: WKWebView?
     private var passportSession: QishuiPassportSession?
     private(set) var passportSignatureLength: Int?
@@ -81,12 +83,14 @@ final class QishuiMusicAPI: ObservableObject {
     var nickname: String { credentials["nickname"] ?? "汽水音乐用户" }
     var isLoggedIn: Bool { !userID.isEmpty && Self.validSessionID(credentials["sessionid"] ?? "") }
 
-    init(configuration: URLSessionConfiguration = .ephemeral, persistsSession: Bool = false, now: @escaping () -> Date = Date.init, usesSignedPassport: Bool = true, verificationHandler: VerificationHandler? = nil, diagnostics: Bool = false) {
+    init(configuration: URLSessionConfiguration = .ephemeral, persistsSession: Bool = false, now: @escaping () -> Date = Date.init, usesSignedPassport: Bool = true, verificationHandler: VerificationHandler? = nil, diagnostics: Bool = false, signerURL: URL? = nil, signerToken: String? = nil) {
         self.persistsSession = persistsSession
         self.now = now
         self.usesSignedPassport = usesSignedPassport
         self.diagnostics = diagnostics
         self.verificationHandler = verificationHandler
+        self.signerURLOverride = signerURL ?? Self.configuredSignerURL()
+        self.signerTokenOverride = signerToken ?? Self.configuredSignerToken()
         configuration.timeoutIntervalForRequest = 20
         configuration.urlCache = nil
         // Manual cookies prevent requests made while validating another account
@@ -96,6 +100,76 @@ final class QishuiMusicAPI: ObservableObject {
         if persistsSession, let saved = ProviderCredentialDefaults.shared.dictionary(forKey: credentialKey) as? [String: String] {
             credentials = saved
         }
+    }
+
+    private static func configuredValue(environmentKey: String, infoKey: String) -> String {
+        let environmentValue = ProcessInfo.processInfo.environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !environmentValue.isEmpty { return environmentValue }
+        let bundledValue = (Bundle.main.object(forInfoDictionaryKey: infoKey) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // An unexpanded $(BUILD_SETTING) is what local builds produce when the
+        // private IPA workflow is not used; never treat it as a real value.
+        return bundledValue.contains("$(") ? "" : bundledValue
+    }
+
+    private static func isAllowedSignerURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), url.user == nil, url.password == nil,
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if scheme == "https" { return true }
+        guard scheme == "http" else { return false }
+        // The legacy signer is HTTP-only. Keep the exception narrow: no other
+        // clear-text host is accepted, and the port is part of the allowlist.
+        return ["localhost", "127.0.0.1", "::1"].contains(host)
+            || (host == "103.236.75.83" && url.port == 8899)
+    }
+
+    static func configuredSignerURL() -> URL? {
+        let value = configuredValue(environmentKey: "CODA_QISHUI_SIGNER_URL", infoKey: "CodaQishuiSignerURL")
+        guard let url = URL(string: value), isAllowedSignerURL(url) else { return nil }
+        return url
+    }
+
+    static let signerURLCredentialKey = "qishui.signer.url"
+    static let signerTokenCredentialKey = "qishui.signer.token"
+
+    static func configuredSignerToken() -> String? {
+        let value = configuredValue(environmentKey: "CODA_QISHUI_SIGNER_TOKEN", infoKey: "CodaQishuiSignerToken")
+        return value.isEmpty ? nil : value
+    }
+
+    static func storedSignerURL() -> URL? {
+        guard let value = ProviderCredentialDefaults.shared.string(forKey: signerURLCredentialKey),
+              let url = URL(string: value), isAllowedSignerURL(url) else { return nil }
+        return url
+    }
+
+    static func storedSignerToken() -> String? {
+        let value = ProviderCredentialDefaults.shared.string(forKey: signerTokenCredentialKey) ?? ""
+        return value.isEmpty ? nil : value
+    }
+
+    var activeSignerURL: URL? { signerURLOverride ?? Self.storedSignerURL() ?? Self.configuredSignerURL() }
+    var activeSignerToken: String? { signerTokenOverride ?? Self.storedSignerToken() ?? Self.configuredSignerToken() }
+    var savedSignerURLString: String { Self.storedSignerURL()?.absoluteString ?? Self.configuredSignerURL()?.absoluteString ?? "" }
+    var hasSignerConfiguration: Bool { activeSignerURL != nil && activeSignerToken != nil }
+
+    func configureSigner(urlString: String, token: String?) throws {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              Self.isAllowedSignerURL(url) else { throw QishuiError.signerFailed }
+        if let token, !token.isEmpty {
+            guard ProviderCredentialDefaults.shared.set(token, forKey: Self.signerTokenCredentialKey) else {
+                throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)
+            }
+        } else if activeSignerToken == nil {
+            throw QishuiError.signerFailed
+        }
+        guard ProviderCredentialDefaults.shared.set(url.absoluteString, forKey: Self.signerURLCredentialKey) else {
+            throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)
+        }
+    }
+
+    func clearSignerConfiguration() {
+        ProviderCredentialDefaults.shared.removeObject(forKey: Self.signerURLCredentialKey)
+        ProviderCredentialDefaults.shared.removeObject(forKey: Self.signerTokenCredentialKey)
     }
 
     static func validSessionID(_ value: String) -> Bool {

@@ -83,7 +83,9 @@ final class StorageSpaceModel: ObservableObject {
         let urls = Self.appDataLocations.filter { $0.kind == kind }.map(\.url)
         let keepAfter: Date? = kind == .temporary ? Date().addingTimeInterval(-Self.inUseWindow) : nil
         let failed = await Task.detached(priority: .userInitiated) {
-            Self.remove(urls, keepingModifiedAfter: keepAfter, sparing: kind == .temporary ? [QishuiAudio.directory] : [])
+            // Temporary Qishui audio is rebuildable; preserve only the recent
+            // in-use window below rather than exempting the whole directory.
+            Self.remove(urls, keepingModifiedAfter: keepAfter)
         }.value
         message = failed ? String(localized: "部分数据未能删除") : String(localized: "已删除\(kind.title)")
         await reload(clearMessage: false)

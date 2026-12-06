@@ -14,8 +14,8 @@ PRODUCT_BUNDLE_IDENTIFIER = $(CODA_BUNDLE_IDENTIFIER)
 // name comes from CFBundleDisplayName.
 INFOPLIST_KEY_CFBundleDisplayName = $(CODA_APP_NAME)
 // CodaReleaseRepository and CodaDeveloperName are declared in Config/Info.plist.
-MARKETING_VERSION = 0.1.3
-CURRENT_PROJECT_VERSION = 1
+MARKETING_VERSION = 0.1.4
+CURRENT_PROJECT_VERSION = 1004
 DEVELOPMENT_TEAM =
 CODE_SIGN_STYLE = Automatic
 

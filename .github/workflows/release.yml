@@ -192,9 +192,11 @@ jobs:
         run: |
           ASSETS=("dist/$APP_NAME-$VERSION.zip" "dist/$APP_NAME-iOS-$VERSION.ipa" dist/altstore.json)
           [ -f dist/appcast.xml ] && ASSETS+=(dist/appcast.xml)
-          # Re-tagging a version replaces its earlier release instead of failing.
+          # Published tags are immutable release identities. Reusing one would
+          # invalidate links and assets users may already have downloaded.
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release delete "$GITHUB_REF_NAME" --yes
+            echo "Release $GITHUB_REF_NAME already exists; use a new version tag" >&2
+            exit 1
           fi
           gh release create "$GITHUB_REF_NAME" \
             --title "$APP_NAME $VERSION" \

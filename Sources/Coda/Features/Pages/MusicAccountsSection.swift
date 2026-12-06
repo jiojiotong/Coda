@@ -15,6 +15,8 @@ struct MusicAccountsSection: View {
     @ObservedObject private var qishui = QishuiMusicAPI.shared
     @ObservedObject var presentation: MusicAccountsPresentation
     @State private var isRefreshingMembership = false
+    @State private var signerURLInput = ""
+    @State private var signerTokenInput = ""
 
     var body: some View {
         Section("账号管理") {
@@ -45,7 +47,7 @@ struct MusicAccountsSection: View {
             .disabled(manager.isSwitching)
             Button {
                 do {
-                    Platform.copyToPasteboard(string: try manager.exportLoginData())
+                    Platform.copyToPasteboard(string: try manager.exportLoginData(), sensitive: true)
                     ToastCenter.shared.show("登录数据已复制到剪贴板")
                 } catch { presentation.errorMessage = error.localizedDescription }
             } label: {
@@ -110,6 +112,36 @@ struct MusicAccountsSection: View {
             }
         }
         #endif
+        if manager.accounts.contains(where: { $0.provider == .qishui }) {
+            Section("汽水安全签名服务") {
+                Text(qishui.hasSignerConfiguration ? "已配置汽水签名服务" : "未配置：汽水完整播放需要签名服务")
+                    .font(.caption)
+                    .foregroundStyle(qishui.hasSignerConfiguration ? Color.secondary : Color.orange)
+                Text("IPA 已预配置时无需填写；手动配置请使用 HTTPS，或使用内置的旧服务地址。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                TextField("签名地址", text: $signerURLInput)
+                SecureField("Bearer Token（留空保持原值）", text: $signerTokenInput)
+                HStack {
+                    Button("保存签名配置") {
+                        do {
+                            try qishui.configureSigner(urlString: signerURLInput, token: signerTokenInput.isEmpty ? nil : signerTokenInput)
+                            signerTokenInput = ""
+                            ToastCenter.shared.show("签名配置已保存")
+                        } catch { presentation.errorMessage = "签名配置无效或保存失败" }
+                    }
+                    .disabled(signerURLInput.isEmpty)
+                    Button("清除") {
+                        qishui.clearSignerConfiguration()
+                        signerURLInput = ""
+                        signerTokenInput = ""
+                        ToastCenter.shared.show("签名配置已清除")
+                    }
+                    .foregroundStyle(.red)
+                }
+            }
+            .onAppear { if signerURLInput.isEmpty { signerURLInput = qishui.savedSignerURLString } }
+        }
     }
     private func accountCard(_ item: MusicAccount) -> some View {
         let isCurrent = manager.currentID == item.id

@@ -469,6 +469,8 @@ final class QishuiPassportSession: NSObject, WKNavigationDelegate {
         script.charset = 'utf-8';
         const timeout = setTimeout(() => reject(new Error('sdk timeout')), 15000);
         script.src = 'https://lf-headquarters-speed.yhgfb-cn-static.com/obj/rc-client-security/web/stable/1.0.0.41/bdms.js';
+        script.integrity = 'sha256-3ZGKjSAo1otHQH4gXq4B2dZ02qUQE7xsXvwFc+SwqOA=';
+        script.crossOrigin = 'anonymous';
         script.onload = () => { clearTimeout(timeout); resolve(); };
         script.onerror = () => { clearTimeout(timeout); reject(new Error('sdk unavailable')); };
         document.head.appendChild(script);

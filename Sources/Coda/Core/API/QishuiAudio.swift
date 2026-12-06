@@ -91,9 +91,15 @@ enum QishuiAudio {
     static func headerLength(_ bytes: Data) -> Int? {
         var cursor = 0
         while cursor + 8 <= bytes.count {
-            var size = Int(read(bytes, bytes.startIndex + cursor))
+            let rawSize = read(bytes, bytes.startIndex + cursor)
+            guard rawSize <= UInt64(Int.max) else { return nil }
+            var size = Int(rawSize)
             let type = String(decoding: bytes[(bytes.startIndex + cursor + 4)..<(bytes.startIndex + cursor + 8)], as: UTF8.self)
-            if size == 1, cursor + 16 <= bytes.count { size = Int(read(bytes, bytes.startIndex + cursor + 8, 8)) }
+            if size == 1, cursor + 16 <= bytes.count {
+                let extended = read(bytes, bytes.startIndex + cursor + 8, 8)
+                guard extended <= UInt64(Int.max) else { return nil }
+                size = Int(extended)
+            }
             guard size >= 8 else { return nil }
             if type == "moov" { return cursor + size }
             if type == "mdat" { return nil }
