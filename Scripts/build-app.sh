@@ -13,7 +13,7 @@ BUNDLE_ID="${CODA_BUILD_BUNDLE_ID:-$BUNDLE_ID}"
 # Version resolution: environment > version.env > defaults.
 ENV_MARKETING_VERSION="${MARKETING_VERSION:-}"
 ENV_BUILD_NUMBER="${BUILD_NUMBER:-}"
-MARKETING_VERSION="0.1.3"
+MARKETING_VERSION="0.1.4"
 BUILD_NUMBER="1"
 [ -f "$ROOT/version.env" ] && source "$ROOT/version.env"
 [ -n "$ENV_MARKETING_VERSION" ] && MARKETING_VERSION="$ENV_MARKETING_VERSION"
@@ -170,10 +170,6 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>NSHumanReadableCopyright</key><string>© 2026 Coda contributors; based on Kumone © 2026 missuo</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAppTransportSecurity</key>
-    <dict>
-        <key>NSAllowsArbitraryLoads</key><true/>
-    </dict>
     <key>CodaGitCommit</key><string>$GIT_COMMIT</string>
     <key>SUFeedURL</key><string>$SPARKLE_FEED_URL</string>
     <key>SUPublicEDKey</key><string>$SPARKLE_PUBLIC_ED_KEY</string>

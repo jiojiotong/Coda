@@ -118,7 +118,7 @@ actor KugouPlaybackLogClient {
         // CSCC is served by this official HTTP endpoint; the credential envelope
         // is RSA-encrypted and playback payloads are AES-encrypted. Never send
         // the user's token as a URL parameter or add arbitrary Cookie headers.
-        var components = URLComponents(string: "http://d.kugou.com\(path)")!
+        var components = URLComponents(string: "https://d.kugou.com\(path)")!
         components.queryItems = query.sorted { $0.key < $1.key }.map { .init(name: $0.key, value: $0.value) }
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { throw Failure.invalidEnvelope }
