@@ -61,6 +61,7 @@ public enum Platform {
 #elseif os(iOS)
 import UIKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 public typealias PlatformImage = UIImage
 public typealias PlatformColor = UIColor
@@ -109,7 +110,7 @@ public enum Platform {
 
     public static func copyToPasteboard(string: String, sensitive: Bool = false) {
         if sensitive {
-            UIPasteboard.general.setItems([[UIPasteboard.typePlainText: string]], options: [
+            UIPasteboard.general.setItems([[UTType.plainText.identifier: string]], options: [
                 .localOnly: true,
                 .expirationDate: Date().addingTimeInterval(300),
             ])
